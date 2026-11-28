@@ -73,8 +73,12 @@ def clean_offense_data(file_path, ori9_to_metro):
         ori9_to_metro[ori9].add((msa, city, state))
 
     offense_cols = [
+        "actual_murder",
+        "actual_manslaughter",
+        "actual_rape_total",
         "actual_robbery_total",
         "actual_assault_total",
+        "actual_assault_aggravated",
         "actual_assault_simple",
         "actual_burglary_total",
         "actual_theft_total",
