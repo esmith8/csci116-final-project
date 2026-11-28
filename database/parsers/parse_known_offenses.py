@@ -19,32 +19,33 @@ from utility import convert_daily_monthly_to_quarterly
 SUMMARY_CITY_COLUMN = "address_city" # The city column saved for the summary file (2024 and earlier) is different than the newer files.
 SUMMARY_STATE_COLUMN = "address_state" # The state column saved for the summary file (2024 and earlier) is different than the newer files.
 SUMMARY_MSA_COLUMN = "population_1_msa"
+SUMMARY_MURDER_COLUMN = "actual_murder"
+SUMMARY_MANSLAUGHTER_COLUMN = "actual_manslaughter"
 CITY_COLUMN = "city"
 STATE_COLUMN = "state"
 OFFENSE_TYPE_COLUMN = "offense_type"
 OFFENSE_TOTAL_COLUMN = "offense_total" # Column to be used temporarily as a common indicator for totals, replaced with a more specific total column name later
+MURDER_AND_MANSLAUGHTER_COLUMN = "actual_murder_and_manslaughter"
+RAPE_COLUMN = "actual_rape_total"
 ROBBERY_COLUMN_NAME = "actual_robbery_total"
 BURGLARY_COLUMN_NAME = "actual_burglary_total"
 MOTOR_VEHICLE_THEFT_COLUMN_NAME = "actual_motor_vehicle_theft_total"
-ASSAULT_COLUMN_NAME = "actual_assault_total"
+ASSAULT_COLUMN_NAME = "actual_assault_aggravated"
 THEFT_COLUMN_NAME = "actual_theft_total"
-MODIFIED_TOTAL_VIOLENT_CRIME_COLUMN_NAME = "modified_total_violent_crime"
+MODIFIED_TOTAL_VIOLENT_CRIME_COLUMN_NAME = "total_violent_crime"
 TOTAL_PROPERTY_CRIME_COLUMN_NAME = "total_property_crime"
-MODIFIED_TOTAL_CRIME_COLUMN_NAME = "modified_total_crime"
+MODIFIED_TOTAL_CRIME_COLUMN_NAME = "total_crime"
 YEAR_COLUMN = "year"
 MONTH_COLUMN = "month"
 DATE_COLUMN = "date"
+MURDER_AND_MANSLAUGHTER_CODE = "09A"
+RAPE_CODE = "11A"
 ROBBERY_CODE = "120"
 BURGLARY_CODE = "220"
 MOTOR_VEHILE_THEFT_CODE = "240"
-# Personally, I was on the fence about whether I should include simple assault or only use aggravated assault, but for my purposes
-# I feel that the rate of people threatening and/or attempting (but failing) to do harm to others is enough to warrant the metric's
-# inclusion on my list. I recognize that manslaughter, murder, and r*pe could have also been added as they are part of the
-# existing dataset, but the quantities of those offenses are very low compared to assault and robbery and I'm not a fan of those words,
-# so I have opted to not include them and will instead use robbery + aggravated assault + simple assault for "violent" crimes.
 ASSAULT_CODE_LIST = [
     "13A", # Aggravated Assault, very serious bodily harm is done
-    "13B", # Simple Assault, an attempt was made but the harm isn't nearly as bad.
+    # "13B", # Simple Assault, an attempt was made but the harm isn't nearly as bad.
     # "13C" # Intimidation (Not included in assault total based on how it was aggregated in lines 15-17 of Jacob Kaplan's source code: https://github.com/jacobkap/crime_data/blob/master/R/utils/offenses_known_utils.R)
 ]
 THEFT_CODE_LIST = [
@@ -57,7 +58,10 @@ THEFT_CODE_LIST = [
     "23G", # Theft of Motor Vehicle Parts or Accessories
     "23H" # All Other Larceny
 ]
+# The violent crimes included in this list are the same crimes that Jacob Kaplan used to calculate the violent crime index.
 VIOLENT_CRIME_COLUMN_LIST = [
+    MURDER_AND_MANSLAUGHTER_COLUMN,
+    RAPE_COLUMN,
     ROBBERY_COLUMN_NAME,
     ASSAULT_COLUMN_NAME
 ]
@@ -82,6 +86,8 @@ FINAL_COLUMN_LIST = [
 ]
 
 def get_known_offenses_quarterly_df(known_offenses_summary_path: str | Path, known_offenses_quarterly_folder: str | Path) -> pd.DataFrame:
+    """This function returns a combined dataframe with data from the known offenses summary file (2024 and earlier)
+    and the multiple new known offense files (2025 and later)."""
     quarterly_original = parse_known_offenses_summary(known_offenses_summary_path=known_offenses_summary_path)
     quarterly_new = parse_known_offenses_quarterly(known_offenses_quarterly_folder=known_offenses_quarterly_folder)
     
@@ -101,8 +107,15 @@ def add_summary_crime_columns(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 def parse_known_offenses_summary(known_offenses_summary_path: str | Path) -> pd.DataFrame:
+    """This function parses the known offenses summary file (2024 and earlier) into a dataframe with the same column and aggregation
+    format as the multiple new known offense files (2025 and later)."""
     # There should only be one sheet in the known offenses summary, so the default read_excel parameters should be sufficient.
     known_offenses_summary_data = pd.read_excel(known_offenses_summary_path)
+
+    # Because murder and manslaughter are counted in separate columns in the 2024 and earlier dataset, but counted together for 2025 and later,
+    # it is necessary to add the two columns together to create a murder and manslaughter column (which will concatenate correctly with 2025 and later data).
+    known_offenses_summary_data[MURDER_AND_MANSLAUGHTER_COLUMN] = known_offenses_summary_data[[SUMMARY_MURDER_COLUMN, 
+                                                                                               SUMMARY_MANSLAUGHTER_COLUMN]].sum(axis=1)
 
     # The data in the known offenses summary is already mostly cleaned, the only necessary steps are as follows:
     # 1. Rename the city columns to simply CITY_COLUMN and STATE_COLUMN
@@ -119,7 +132,9 @@ def parse_known_offenses_summary(known_offenses_summary_path: str | Path) -> pd.
     )
     known_offenses_summary_data.drop(columns = [YEAR_COLUMN,
                                                 MONTH_COLUMN,
-                                                SUMMARY_MSA_COLUMN], # MSA column is not needed either
+                                                SUMMARY_MSA_COLUMN, # MSA column is not needed either
+                                                SUMMARY_MURDER_COLUMN, # Values are contained in MURDER_AND_MANSLAUGHTER_COLUMN
+                                                SUMMARY_MANSLAUGHTER_COLUMN], # Values are contained in MURDER_AND_MANSLAUGHTER_COLUMN
                                      inplace = True)
     
     # 3. Convert the frequency from monthly to quarterly.
@@ -130,7 +145,7 @@ def parse_known_offenses_summary(known_offenses_summary_path: str | Path) -> pd.
                                                                                    CITY_COLUMN,
                                                                                    STATE_COLUMN
                                                                                ])
-    
+
     # Only keeping necessary columns
     known_offenses_summary_data_quarterly = add_summary_crime_columns(known_offenses_summary_data_quarterly)
     
@@ -138,9 +153,13 @@ def parse_known_offenses_summary(known_offenses_summary_path: str | Path) -> pd.
 
 
 def parse_known_offenses_quarterly(known_offenses_quarterly_folder: str | Path) -> pd.DataFrame:
-    # Guranteeing that known_offenses_quarterly_folder is a Path, which can be iterated upon.
+    """This function parses the multiple new known offense files (2025 and later) into a dataframe with the same column and aggregation
+    format as the known offenses summary file (2024 and earlier)."""
+    # Guaranteeing that known_offenses_quarterly_folder is a Path, which can be iterated upon.
     known_offenses_quarterly_folder = Path(known_offenses_quarterly_folder)
 
+    list_of_murder_and_manslaughter_dataframes = []
+    list_of_rape_dataframes = []
     list_of_robbery_dataframes = []
     list_of_burglary_dataframes = []
     list_of_motor_vehicle_theft_dataframes = []
@@ -156,7 +175,11 @@ def parse_known_offenses_quarterly(known_offenses_quarterly_folder: str | Path) 
                 if known_offense_quarterly_path.is_file():
                     quarterly_offense_df, offense_type = parse_quarterly_offense_file(known_offense_quarterly_path = known_offense_quarterly_path)
 
-                    if offense_type == ROBBERY_CODE:
+                    if offense_type == MURDER_AND_MANSLAUGHTER_CODE:
+                        list_of_murder_and_manslaughter_dataframes.append(quarterly_offense_df)
+                    elif offense_type == RAPE_CODE:
+                        list_of_rape_dataframes.append(quarterly_offense_df)
+                    elif offense_type == ROBBERY_CODE:
                         list_of_robbery_dataframes.append(quarterly_offense_df)
                     elif offense_type == BURGLARY_CODE:
                         list_of_burglary_dataframes.append(quarterly_offense_df)
@@ -179,12 +202,16 @@ def parse_known_offenses_quarterly(known_offenses_quarterly_folder: str | Path) 
         total_df.rename(columns = {OFFENSE_TOTAL_COLUMN: total_column_name}, inplace = True)
         return total_df
     
+    total_murder_and_manslaughter_df = aggregate_total_offense_df(list_of_murder_and_manslaughter_dataframes, MURDER_AND_MANSLAUGHTER_COLUMN)
+    total_rape_df = aggregate_total_offense_df(list_of_rape_dataframes, RAPE_COLUMN)
     total_robbery_df = aggregate_total_offense_df(list_of_robbery_dataframes, ROBBERY_COLUMN_NAME)
     total_burglary_df = aggregate_total_offense_df(list_of_burglary_dataframes, BURGLARY_COLUMN_NAME)
     total_motor_vehicle_theft_df = aggregate_total_offense_df(list_of_motor_vehicle_theft_dataframes, MOTOR_VEHICLE_THEFT_COLUMN_NAME)
     total_assault_df = aggregate_total_offense_df(list_of_assault_dataframes, ASSAULT_COLUMN_NAME)
     total_theft_df = aggregate_total_offense_df(list_of_theft_dataframes, THEFT_COLUMN_NAME)
     total_df_list = [
+        total_murder_and_manslaughter_df,
+        total_rape_df,
         total_robbery_df,
         total_burglary_df,
         total_motor_vehicle_theft_df,
