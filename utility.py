@@ -4,6 +4,17 @@ Functions created using Gemini Hydrogen 4.0 include a comment of the form: # Use
 import numpy as np
 import pandas as pd
 
+from statsmodels.tsa.x13 import x13_arima_select_order, x13_arima_analysis
+
+import tomllib
+from pathlib import Path
+
+CONFIG_FILENAME = "config_template.toml"
+config_path = Path(CONFIG_FILENAME)
+config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+
+X13_FOLDER = config["X13"]["x13_folder"]
+
 def convert_daily_monthly_to_quarterly(df: pd.DataFrame, 
                                        aggregation_function: str = "mean",
                                        date_column_name: str = "date",
@@ -88,3 +99,14 @@ def convert_annual_to_quarterly(
             df_q[num_cols] = df_q[num_cols].interpolate(method="linear")
 
     return df_q
+
+def seasonally_adjust_series(series: pd.Series) -> pd.Series:
+    """The purpose of this function is to seasonally adjust a series using the default X13 parameters."""
+
+    result = x13_arima_analysis(
+        endog = series,
+        x12path = X13_FOLDER # It is necessary to install the x13as binary and update its location in config.toml
+    )
+
+    # Returning the new seasonally adjusted series.
+    return result.seasonal_adjusted
