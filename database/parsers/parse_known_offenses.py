@@ -21,6 +21,7 @@ SUMMARY_STATE_COLUMN = "address_state" # The state column saved for the summary 
 SUMMARY_MSA_COLUMN = "population_1_msa"
 SUMMARY_MURDER_COLUMN = "actual_murder"
 SUMMARY_MANSLAUGHTER_COLUMN = "actual_manslaughter"
+INTERPOLATED_COLUMN = "interpolated"
 CITY_COLUMN = "city"
 STATE_COLUMN = "state"
 OFFENSE_TYPE_COLUMN = "offense_type"
@@ -104,6 +105,15 @@ def get_known_offenses_quarterly_df(known_offenses_summary_path: str | Path,
     # The first concatenation is necessary to ensure that all data from both dataframes can be subset/queried at once.
     known_offenses_quarterly_df = pd.concat([quarterly_original, quarterly_new], ignore_index = True)
 
+    # It is necessary to change the dtype of columns which will contain interpolated values to float to appropriately
+    # handle decimals (currently it is int and throwing warnings)
+    # Only performing linear interpolation for total violent crime, total property crime, and total crime columns
+    columns_to_interpolate = [MODIFIED_TOTAL_VIOLENT_CRIME_COLUMN_NAME,
+                                TOTAL_PROPERTY_CRIME_COLUMN_NAME,
+                                MODIFIED_TOTAL_CRIME_COLUMN_NAME]
+    for column in columns_to_interpolate:
+        known_offenses_quarterly_df[column] = known_offenses_quarterly_df[column].astype(float)
+
     # Seasonally adjusting total violent crime, total property crime, and total crime
     # But first, it is necessary to create city-state subsets and sort all rows by the date column
     # Used Gemini Hydrogen 4.0 to get a list of unique city and state combinations.
@@ -117,6 +127,108 @@ def get_known_offenses_quarterly_df(known_offenses_summary_path: str | Path,
                                                          (known_offenses_quarterly_df[STATE_COLUMN] == state)]
         
         city_state_subset = city_state_subset.sort_values(by=DATE_COLUMN) # Used Gemini Hydrogen 4.0 to sort the df by the date from earliest to latest
+
+        city_state_subset[INTERPOLATED_COLUMN] = False # Initializing interpolated column to highlight interpolated values.
+
+        # As seen in data_info/known_offenses_cities_with_no_seasonal_adjustment.xlsx, there are a few cities which require additional data cleaning.
+        # Idaho Falls, ID does not require cleaning as the data is consistent for all dates and there are no 0 values.
+        if city == "burlington" and state == "vt":
+            # Numbers appear to be consistent from 1999-01-01 and later, so all earlier rows must be discarded
+            city_state_subset = city_state_subset[city_state_subset[DATE_COLUMN] >= "1999-01-01"]
+        elif city == "missoula" and state == "mt":
+            # Consistent crime data begins from 2005-01-01 and later, so all earlier rows must be discarded.
+            city_state_subset = city_state_subset[city_state_subset[DATE_COLUMN] >= "2005-01-01"]
+        elif city == "birmingham" and state == "al":
+            # Consistent crime data begins from 2011-01-01 and later, so all earlier rows must be discarded.
+            city_state_subset = city_state_subset[city_state_subset[DATE_COLUMN] >= "2011-01-01"]
+        elif city == "huntsville" and state == "al":
+            # Just like Birmingham, consistent crime data begins from 2011-01-01 and later, so all earlier rows must be discarded.
+            city_state_subset = city_state_subset[city_state_subset[DATE_COLUMN] >= "2011-01-01"]
+        elif city == "miami" and state == "fl":
+            # Unfortunately, most of Miami's crime data will be discarded as reporting doesn't appear to be consistent until 2025-01-01.
+            # It will not be used for predictive purposes, but will still be relevant for comparing current crime rates among cities.
+            city_state_subset = city_state_subset[city_state_subset[DATE_COLUMN] >= "2025-01-01"]
+        elif city == "honolulu" and state == "hi":
+            # The last two dates have values which are 0, reporting may be delayed by a few months or there's another
+            # factor at play, either way it is worth evaluating (using a less hard-coded approach) if any of the 4 most
+            # recent values are all 0 so they can be removed.
+            dates_with_no_values = []
+            city_state_subset_tail: pd.DataFrame = city_state_subset.tail(4) # Evaluating last 4 rows to see if they are empty
+            for _, row in city_state_subset_tail.iterrows():
+                row_date = row[DATE_COLUMN]
+                # If the total number of crimes in this row in 0, it is entirely empty.
+                if row[MODIFIED_TOTAL_CRIME_COLUMN_NAME] <= 0:
+                    dates_with_no_values.append(row_date)
+
+            # Used Gemini Hydrogen 4.0 for row exclusion logic
+            city_state_subset = city_state_subset[~city_state_subset[DATE_COLUMN].isin(dates_with_no_values)]
+
+            # Linear interpolation is necessary from 2013-04-01 to 2014-01-01 and from 2014-01-01 to 2014-10-01
+            # as values between them are 0, likely due to a crime reporting issue or something similar.
+            start_date = pd.to_datetime("2013-04-01", format = "%Y-%m-%d")
+            date_after_start1 = pd.to_datetime("2013-07-01", format = "%Y-%m-%d")
+            date_after_start2 = pd.to_datetime("2013-10-01", format = "%Y-%m-%d")
+            middle_date = pd.to_datetime("2014-01-01", format = "%Y-%m-%d")
+            date_before_end1 = pd.to_datetime("2014-04-01", format = "%Y-%m-%d")
+            date_before_end2 = pd.to_datetime("2014-07-01", format = "%Y-%m-%d")
+            end_date = pd.to_datetime("2014-10-01", format = "%Y-%m-%d")
+
+            for column in columns_to_interpolate:
+                # Used Gemini Hydrogen 4.0 for logic to get the necessary start, middle, and end values
+                start_value = city_state_subset.loc[city_state_subset[DATE_COLUMN] == start_date, column].item()
+                middle_value = city_state_subset.loc[city_state_subset[DATE_COLUMN] == middle_date, column].item()
+                end_value = city_state_subset.loc[city_state_subset[DATE_COLUMN] == end_date, column].item()
+
+                start_to_middle_increment = (start_value - middle_value) / 3
+                date_after_start1_interpolated_value = start_value - start_to_middle_increment
+                date_after_start2_interpolated_value = date_after_start1_interpolated_value - start_to_middle_increment
+
+                middle_to_end_increment = (middle_value - end_value) / 3
+                date_before_end1_interpolated_value = middle_value - middle_to_end_increment
+                date_before_end2_interpolated_value = date_before_end1_interpolated_value - middle_to_end_increment
+
+                # Used Gemini Hydrogen 4.0 for logic to update the individual values
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == date_after_start1, column] = date_after_start1_interpolated_value
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == date_after_start2, column] = date_after_start2_interpolated_value
+
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == date_before_end1, column] = date_before_end1_interpolated_value
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == date_before_end2, column] = date_before_end2_interpolated_value
+
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == date_after_start1, INTERPOLATED_COLUMN] = True
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == date_after_start2, INTERPOLATED_COLUMN] = True
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == date_before_end1, INTERPOLATED_COLUMN] = True
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == date_before_end2, INTERPOLATED_COLUMN] = True
+
+        elif city == "san francisco" and state == "ca":
+            # Reporting throughout the entire year of 2021 effectively ground to a halt for San Francisco, 
+            # interpolating values based on the crime totals from the end of 2020 and the start of 2022.
+            start_date = pd.to_datetime("2020-10-01", format = "%Y-%m-%d")
+            q1_2021 = pd.to_datetime("2021-01-01", format = "%Y-%m-%d")
+            q2_2021 = pd.to_datetime("2021-04-01", format = "%Y-%m-%d")
+            q3_2021 = pd.to_datetime("2021-07-01", format = "%Y-%m-%d")
+            q4_2021 = pd.to_datetime("2021-10-01", format = "%Y-%m-%d")
+            end_date = pd.to_datetime("2022-01-01", format = "%Y-%m-%d")
+
+            for column in columns_to_interpolate:
+                # Used Gemini Hydrogen 4.0 for logic to get the necessary start, middle, and end values
+                start_value = city_state_subset.loc[city_state_subset[DATE_COLUMN] == start_date, column].item()
+                end_value = city_state_subset.loc[city_state_subset[DATE_COLUMN] == end_date, column].item()
+                increment = (start_value - end_value) / 5
+                q1_2021_interpolated_value = start_value - increment
+                q2_2021_interpolated_value = q1_2021_interpolated_value - increment
+                q3_2021_interpolated_value = q2_2021_interpolated_value - increment
+                q4_2021_interpolated_value = q3_2021_interpolated_value - increment
+
+                # Used Gemini Hydrogen 4.0 for logic to update the individual values
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == q1_2021, column] = q1_2021_interpolated_value
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == q2_2021, column] = q2_2021_interpolated_value
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == q3_2021, column] = q3_2021_interpolated_value
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == q4_2021, column] = q4_2021_interpolated_value
+
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == q1_2021, INTERPOLATED_COLUMN] = True
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == q2_2021, INTERPOLATED_COLUMN] = True
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == q3_2021, INTERPOLATED_COLUMN] = True
+                city_state_subset.loc[city_state_subset[DATE_COLUMN] == q4_2021, INTERPOLATED_COLUMN] = True
 
         seasonally_adjusted_city_state_subset = seasonally_adjust_series(df = city_state_subset,
                                                                          columns_to_seasonally_adjust = COLUMNS_TO_SEASONALLY_ADJUST,
