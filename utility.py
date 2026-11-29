@@ -3,17 +3,9 @@ Functions created using Gemini Hydrogen 4.0 include a comment of the form: # Use
 
 import numpy as np
 import pandas as pd
-
-from statsmodels.tsa.x13 import x13_arima_select_order, x13_arima_analysis
-
-import tomllib
+from datetime import datetime
+from statsmodels.tsa.x13 import x13_arima_select_order, x13_arima_analysis, X13Error
 from pathlib import Path
-
-CONFIG_FILENAME = "config_template.toml"
-config_path = Path(CONFIG_FILENAME)
-config = tomllib.loads(config_path.read_text(encoding="utf-8"))
-
-X13_FOLDER = config["X13"]["x13_folder"]
 
 def convert_daily_monthly_to_quarterly(df: pd.DataFrame, 
                                        aggregation_function: str = "mean",
@@ -100,13 +92,66 @@ def convert_annual_to_quarterly(
 
     return df_q
 
-def seasonally_adjust_series(series: pd.Series) -> pd.Series:
-    """The purpose of this function is to seasonally adjust a series using the default X13 parameters."""
+# Used Gemini Hydrogen 4.0 to develop this function to convert a dataframe to a series for seasonal adjustment purposes.
+def to_time_series(
+    df: pd.DataFrame,
+    value_col: str,
+    date_col: str = "date"
+) -> pd.Series:
+    """Convert a DataFrame's value and date columns into a time-indexed Series.
+    
+    Assumes that the series is already sorted in chronological order."""
+    if value_col not in df.columns or date_col not in df.columns:
+        raise KeyError(f"Columns '{value_col}' and/or '{date_col}' not found in DataFrame.")
 
-    result = x13_arima_analysis(
-        endog = series,
-        x12path = X13_FOLDER # It is necessary to install the x13as binary and update its location in config.toml
+    date_index = df[date_col]
+    series = pd.Series(
+        data=df[value_col].to_numpy(),
+        index=date_index,
+        name=value_col,
     )
+    series.index.name = date_col
+
+    return series
+
+def seasonally_adjust_series(df: pd.DataFrame,
+                             columns_to_seasonally_adjust: list[str],
+                             x13_folder: str | Path,
+                             date_col: str = "date",
+                             sa_extension: str = "_sa") -> pd.DataFrame:
+                            #  start: str | datetime | None = None,
+                            #  freq: str | None = None) -> pd.Series:
+    """The purpose of this function is to seasonally adjust one or more series using the default X13 parameters.
+
+    If your series does not have a dates index then start and freq are not optional.
+
+    start : str, datetime
+    Must be given if endog does not have date information in its index. Anything accepted by pandas.DatetimeIndex for the start value.
+
+    freq : str
+    Must be given if endog does not have date information in its index. Anything accepted by pandas.DatetimeIndex for the freq value.
+    """
+    for column in columns_to_seasonally_adjust:
+        series = to_time_series(df = df,
+                                value_col = column,
+                                date_col = date_col)
+        # Ran into issues with attempting seasonal adjustment on series with 0, according to Gemini Hydrogen 4.0 the fix for that is
+        # to set log to False for these series if there is a value of 0.
+        log = None # default log value
+        if 0 in series.values:
+            log = False
+        try:
+            result = x13_arima_analysis(
+                endog = series,
+                x12path = x13_folder, # It is necessary to install the x13as binary and update its location in config.toml
+                log = log
+            )
+
+            df[column + sa_extension] = df[date_col].map(result.seasadj)
+        except (FileNotFoundError, X13Error) as e:
+            # X-13 found no seasonal pattern to adjust or could not fit the series;
+            # For our purposes, it is best to leave this column with NA values to indicate that the original series is sufficiently free of seasonality.
+            df[column + sa_extension] = None
 
     # Returning the new seasonally adjusted series.
-    return result.seasonal_adjusted
+    return df
