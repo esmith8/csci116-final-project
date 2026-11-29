@@ -3,6 +3,16 @@ NIBRS = "YOUR API KEY"
 FRED = "YOUR API KEY"
 EIA = "YOUR API KEY"
 
+[X13]
+x13_folder = "x13as"
+
+[DATABASE]
+database_path = "housing_variables.db"
+
+[DATA_INFO]
+# The qcew county to MSA crosswalk is necessary to aggregate county-level data to MSA-level data.
+qcew_county_msa_crosswalk_path = 'data_info\qcew-county-msa-csa-crosswalk.xlsx'
+
 [DATA_PATHS]
 # The housing and rental price paths folder contains the files for home and rental prices
 condo_home_path = 'data\housing_and_rental_prices\condo_and_co_op_home_prices_2026_11_22.csv'
