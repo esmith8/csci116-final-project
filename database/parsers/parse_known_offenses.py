@@ -13,7 +13,7 @@ import re
 import pandas as pd
 from datetime import datetime
 from pathlib import Path
-from utility import convert_daily_monthly_to_quarterly
+from utility import convert_daily_monthly_to_quarterly, seasonally_adjust_series
 
 # Initializing constants which will be used throughout the script
 SUMMARY_CITY_COLUMN = "address_city" # The city column saved for the summary file (2024 and earlier) is different than the newer files.
@@ -87,13 +87,46 @@ FINAL_COLUMN_LIST = [
     MODIFIED_TOTAL_CRIME_COLUMN_NAME
 ]
 
-def get_known_offenses_quarterly_df(known_offenses_summary_path: str | Path, known_offenses_quarterly_folder: str | Path) -> pd.DataFrame:
+COLUMNS_TO_SEASONALLY_ADJUST = [
+    MODIFIED_TOTAL_VIOLENT_CRIME_COLUMN_NAME,
+    TOTAL_PROPERTY_CRIME_COLUMN_NAME,
+    MODIFIED_TOTAL_CRIME_COLUMN_NAME
+]
+SEASONAL_ADJUSTMENT_EXTENSION = "_sa"
+
+def get_known_offenses_quarterly_df(known_offenses_summary_path: str | Path,
+                                    known_offenses_quarterly_folder: str | Path,
+                                    x13_folder: str | Path) -> pd.DataFrame:
     """This function returns a combined dataframe with data from the known offenses summary file (2024 and earlier)
     and the multiple new known offense files (2025 and later)."""
     quarterly_original = parse_known_offenses_summary(known_offenses_summary_path=known_offenses_summary_path)
     quarterly_new = parse_known_offenses_quarterly(known_offenses_quarterly_folder=known_offenses_quarterly_folder)
-    
+    # The first concatenation is necessary to ensure that all data from both dataframes can be subset/queried at once.
     known_offenses_quarterly_df = pd.concat([quarterly_original, quarterly_new], ignore_index = True)
+
+    # Seasonally adjusting total violent crime, total property crime, and total crime
+    # But first, it is necessary to create city-state subsets and sort all rows by the date column
+    # Used Gemini Hydrogen 4.0 to get a list of unique city and state combinations.
+    list_of_seasonally_adjusted_dataframes = []
+    unique_city_states = known_offenses_quarterly_df[[CITY_COLUMN, STATE_COLUMN]].drop_duplicates().to_numpy().tolist()
+    for unique_city_state in unique_city_states:
+        city = unique_city_state[0]
+        state = unique_city_state[1]
+
+        city_state_subset = known_offenses_quarterly_df[(known_offenses_quarterly_df[CITY_COLUMN] == city) &
+                                                         (known_offenses_quarterly_df[STATE_COLUMN] == state)]
+        
+        city_state_subset = city_state_subset.sort_values(by=DATE_COLUMN) # Used Gemini Hydrogen 4.0 to sort the df by the date from earliest to latest
+
+        seasonally_adjusted_city_state_subset = seasonally_adjust_series(df = city_state_subset,
+                                                                         columns_to_seasonally_adjust = COLUMNS_TO_SEASONALLY_ADJUST,
+                                                                         x13_folder = x13_folder,
+                                                                         date_col = DATE_COLUMN,
+                                                                         sa_extension = SEASONAL_ADJUSTMENT_EXTENSION)
+        
+        list_of_seasonally_adjusted_dataframes.append(seasonally_adjusted_city_state_subset)
+
+    known_offenses_quarterly_df = pd.concat(list_of_seasonally_adjusted_dataframes, ignore_index = True)
     known_offenses_quarterly_df.to_excel("final_test.xlsx", index = False)
     return known_offenses_quarterly_df
 
