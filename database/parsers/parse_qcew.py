@@ -6,6 +6,29 @@ from datetime import datetime
 from pathlib import Path
 from utility import seasonally_adjust_series
 
+# QCEW Industries of interest
+# Unfortunately, the number of files in the QCEW dataset is too large to process all at once. The initial code I wrote to loop through all of the
+# industry codes in the data has been running for >12 hours, which is not sustainable. To resolve this, I will only keep the files where at least one
+# of the items in the list below is in the filename. I'm evaluating based on the filename instead of dataframe to reduce the impact on run time, and because
+# the filenames pulled from QCEW are consistent.
+# Gemini Hydrogen 4.0 was used to identify additional high-profile industries of interest, although some were selected by yours truly.
+INDUSTRIES_OF_INTEREST = [
+    "10 Total, all industries",
+    "21 Mining, quarrying, and oil and gas extraction",
+    "23 Construction",
+    "31-33 Manufacturing",
+    "48-49 Transportation and warehousing",
+    "51 Information",
+    "52 Finance and insurance",
+    "53 Real estate and rental and leasing",
+    "54 Professional and technical services",
+    "55 Management of companies and enterprises",
+    "61 Educational services",
+    "62 Health care and social assistance",
+    "72 Accommodation and food services",
+    "236 Construction of buildings",
+]
+
 # metro_mappings columns
 QCEW_MSA_CODE = "qcew_msa_code"
 
@@ -30,7 +53,6 @@ AVERAGE_WEEKLY_WAGE_COLUMN = "avg_wkly_wage"
 LQ_MONTH1_EMPLOYEE_LEVEL_COLUMN = "lq_month1_emplvl"
 LQ_MONTH2_EMPLOYEE_LEVEL_COLUMN = "lq_month2_emplvl"
 LQ_MONTH3_EMPLOYEE_LEVEL_COLUMN = "lq_month3_emplvl"
-LQ_INDUSTRY_TITLE_COLUMN = "lq_industry_title"
 LQ_QUARTERLY_ESTABLISHMENTS_COUNT_COLUMN = "lq_qtrly_estabs_count"
 LQ_TOTAL_QUARTERLY_WAGES_COLUMN = "lq_total_qtrly_wages"
 LQ_TAXABLE_QUARTERLY_WAGES_COLUMN = "lq_taxable_qtrly_wages"
@@ -54,7 +76,6 @@ INITIAL_COLUMNS_OF_INTEREST_2025_AND_EARLIER = [
     LQ_MONTH1_EMPLOYEE_LEVEL_COLUMN,
     LQ_MONTH2_EMPLOYEE_LEVEL_COLUMN,
     LQ_MONTH3_EMPLOYEE_LEVEL_COLUMN,
-    LQ_INDUSTRY_TITLE_COLUMN,
     LQ_QUARTERLY_ESTABLISHMENTS_COUNT_COLUMN,
     LQ_TOTAL_QUARTERLY_WAGES_COLUMN,
     LQ_TAXABLE_QUARTERLY_WAGES_COLUMN,
@@ -96,7 +117,11 @@ def parse_qcew(qcew_folder: str | Path,
     msa_codes_of_interest = metro_mappings[QCEW_MSA_CODE].unique().tolist()
 
     # The correct mappings for 2024 and onward are contained in the third sheet
-    qcew_crosswalk = pd.read_excel(qcew_crosswalk_path, sheet = 2)
+    # Implemented Gemini Hydrogen 4.0's suggestion to use dtype str to ensure that the values aren't read in as numbers accidentally.
+    qcew_crosswalk = pd.read_excel(qcew_crosswalk_path, 
+                                   sheet_name = 2,
+                                   dtype = {COUNTY_CODE_COLUMN: str,
+                                            MSA_CODE_COLUMN: str})
 
     # Subsetting crosswalk dataframe to only contain rows which contain MSA values of interest.
     qcew_crosswalk = qcew_crosswalk[qcew_crosswalk[MSA_CODE_COLUMN].isin(msa_codes_of_interest)]
@@ -116,7 +141,19 @@ def parse_qcew(qcew_folder: str | Path,
             for quarterly_folder in folder.iterdir():
                 # This is the folder which contains all of the relevant industry files
                 for industry_file in quarterly_folder.iterdir():
-                    industry_df = pd.read_csv(industry_file)
+                    # Before even reading the file, it is necessary to evaluate whether the file contains an industry of interest.
+                    # This is done by checking if one of the industries of interest is in the filename.
+                    if not any(industry in industry_file.name for industry in INDUSTRIES_OF_INTEREST):
+                        continue
+                    industry_df = pd.read_csv(industry_file,
+                                              dtype={
+                                                    AREA_CODE_COLUMN: str,
+                                                    "disclosure_code": str,
+                                                    "lq_disclosure_code": str,
+                                                    "oty_disclosure_code": str,
+                                                    })
+                    print(industry_file.name)
+                    # print(industry_df.head())
                     # For files where the year is 2025 or earlier, the MSA-level data already exists.
                     # This means that no additional processing is necessary outside of subsetting for
                     # rows with MSA codes of interest.
@@ -128,7 +165,7 @@ def parse_qcew(qcew_folder: str | Path,
                     # Industry data after 2025 (meaning just 2026) only contains county-level data,
                     # so MSA-level data must be aggregated from county-level data.
                     if industry_df_msa.empty:
-                        industry_df_county = industry_df[industry_df[AREA_CODE_COLUMN].isin(county_to_msa_dict.keys)]
+                        industry_df_county = industry_df[industry_df[AREA_CODE_COLUMN].isin(list(county_to_msa_dict.keys()))]
                         industry_df_county = industry_df_county[INITIAL_COLUMNS_OF_INTEREST_2026_AND_LATER]
                         
                         # Used Gemini Hydrogen 4.0 to find the map function to create a new column based on the dictionary key-value pairs.
@@ -167,7 +204,12 @@ def parse_qcew(qcew_folder: str | Path,
                                 # The final number is rounded to an integer because that is how the other average weekly totals are calculated in the original dataset.
                                 msa_average_employee_level = (msa_month1_employee_level + msa_month2_employee_level + msa_month3_employee_level) / 3
                                 number_of_weeks_in_a_quarter = 13
-                                msa_average_weekly_wage = msa_total_quarterly_wages / (msa_average_employee_level * number_of_weeks_in_a_quarter)
+                                # Updated rounding methodology using Gemini Hydrogen 4.0
+                                msa_average_weekly_wage = (
+                                    round(msa_total_quarterly_wages / (msa_average_employee_level * number_of_weeks_in_a_quarter))
+                                    if msa_average_employee_level > 0
+                                    else 0
+                                )
 
                                 # Getting final values needed from the first row in the subset, as they are the same for all rows
                                 industry_code = msa_df_year_quarter_subset[INDUSTRY_CODE_COLUMN].iloc[0]
@@ -195,13 +237,20 @@ def parse_qcew(qcew_folder: str | Path,
                                 list_of_msa_dataframes.append(msa_year_quarter_df)
                         
                         # Now that all MSA-level rows are calculated and included in the list of msa dataframes, the new industry_df_msa can be concatenated
-                        industry_df_msa = pd.concat(list_of_msa_dataframes, ignore_index = True)
+                        try:
+                            industry_df_msa = pd.concat(list_of_msa_dataframes, ignore_index = True)
+                        except ValueError as e:
+                            # Some industry dataframes don't apply to the MSAs of interest, resulting in a list_of_msa_dataframes
+                            # full of empty dataframes and a concatenation ValueError. The process should simply continue, skipping over this.
+                            continue
 
                     # Regardless of the year, all dataframes should have a date column instead of year and quarter column.
                     # Used Gemini Hydrogen 4.0 to convert year and quarter combinations to datetime objects
-                    industry_df_msa[DATE_COLUMN] = pd.to_datetime(
-                        industry_df_msa[YEAR_COLUMN].astype(str) + "Q" + industry_df_msa[QUARTER_COLUMN].astype(str)
-                    )
+                    industry_df_msa[DATE_COLUMN] = pd.to_datetime({
+                        "year": industry_df_msa[YEAR_COLUMN],
+                        "month": (industry_df_msa[QUARTER_COLUMN] - 1) * 3 + 1,
+                        "day": 1,
+                    })
 
                     # Dropping year and quarter columns as they are no longer needed
                     industry_df_msa.drop([YEAR_COLUMN, QUARTER_COLUMN], axis = 1, inplace = True)
@@ -220,18 +269,23 @@ def parse_qcew(qcew_folder: str | Path,
 
         msa_industry_code_subset = full_industry_dataframe[(full_industry_dataframe[AREA_CODE_COLUMN] == msa) &
                                                            (full_industry_dataframe[INDUSTRY_CODE_COLUMN] == industry_code)]
+        try:
+            seasonally_adjusted_msa_industry_code_subset = seasonally_adjust_series(df = msa_industry_code_subset,
+                                                                columns_to_seasonally_adjust=[
+                                                                    QUARTERLY_ESTABLISHMENTS_COUNT_COLUMN,
+                                                                    TOTAL_QUARTERLY_WAGES_COLUMN,
+                                                                    TAXABLE_QUARTERLY_WAGES_COLUMN,
+                                                                    QUARTERLY_CONTRIBUTIONS_COLUMN,
+                                                                    AVERAGE_WEEKLY_WAGE_COLUMN
+                                                                ],
+                                                                x13_folder = x13_folder,
+                                                                date_col = DATE_COLUMN)
+            list_of_seasonally_adjusted_dataframes.append(seasonally_adjusted_msa_industry_code_subset)
+        except AttributeError as e:
+            # There was inconsistency between dates/quarters for this MSA and industry code combination.
+            # Skipping over this to continue seasonal adjustment for other series.
+            list_of_seasonally_adjusted_dataframes.append(msa_industry_code_subset)
         
-        seasonally_adjusted_msa_industry_code_subset = seasonally_adjust_series(df = msa_industry_code_subset,
-                                                              columns_to_seasonally_adjust=[
-                                                                  QUARTERLY_ESTABLISHMENTS_COUNT_COLUMN,
-                                                                  TOTAL_QUARTERLY_WAGES_COLUMN,
-                                                                  TAXABLE_QUARTERLY_WAGES_COLUMN,
-                                                                  QUARTERLY_CONTRIBUTIONS_COLUMN,
-                                                                  AVERAGE_WEEKLY_WAGE_COLUMN
-                                                              ],
-                                                              x13_folder = x13_folder,
-                                                              date_col = DATE_COLUMN)
-        list_of_seasonally_adjusted_dataframes.append(seasonally_adjusted_msa_industry_code_subset)
 
     final_industry_dataframe = pd.concat(list_of_seasonally_adjusted_dataframes, ignore_index = True)
 
