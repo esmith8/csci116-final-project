@@ -97,7 +97,7 @@ SEASONAL_ADJUSTMENT_EXTENSION = "_sa"
 
 def get_known_offenses_quarterly_df(known_offenses_summary_path: str | Path,
                                     known_offenses_quarterly_folder: str | Path,
-                                    x13_folder: str | Path) -> pd.DataFrame:
+                                    x13_folder: str) -> pd.DataFrame:
     """This function returns a combined dataframe with data from the known offenses summary file (2024 and earlier)
     and the multiple new known offense files (2025 and later)."""
     quarterly_original = parse_known_offenses_summary(known_offenses_summary_path=known_offenses_summary_path)
