@@ -5,7 +5,7 @@ import csv
 import pandas as pd
 from pathlib import Path
 
-from utility import convert_daily_monthly_to_quarterly
+from utility import convert_daily_monthly_to_quarterly, seasonally_adjust_series
 
 DATE_COLUMN = "date"
 YEAR_COLUMN = "Year"
@@ -15,7 +15,8 @@ PARK_NAME_COLUMN = "park_name"
 ANNUAL_TOTAL_COLUMN = "AnnualTotal"
 PERCENT_CHANGE_COLUMN = "Textbox4"
 
-def parse_national_park_visits(national_park_recreational_visits_folder: str | Path) -> pd.DataFrame:
+def parse_national_park_visits(national_park_recreational_visits_folder: str | Path,
+                               x13_folder: str) -> pd.DataFrame:
     # Guaranteeing that national_park_recreational_visits_folder is a Path, which can be iterated upon.
     national_park_recreational_visits_folder = Path(national_park_recreational_visits_folder)
 
@@ -77,12 +78,16 @@ def parse_national_park_visits(national_park_recreational_visits_folder: str | P
             national_park_visits_quarterly = convert_daily_monthly_to_quarterly(df = national_park_visits_data,
                                                                                 aggregation_function = "sum")
             
+            national_park_visits_quarterly = seasonally_adjust_series(df = national_park_visits_quarterly,
+                                                                      columns_to_seasonally_adjust=[VISITS_COLUMN],
+                                                                      x13_folder = x13_folder,
+                                                                      date_col = DATE_COLUMN)
+            
             national_park_visits_quarterly[PARK_NAME_COLUMN] = park_name
             
             list_of_national_park_visits_dataframes.append(national_park_visits_quarterly)
 
 
     all_national_park_visits_data = pd.concat(list_of_national_park_visits_dataframes, ignore_index = True)
-
-    all_national_park_visits_data.to_excel("test_national_park_visits.xlsx", index = False)
+    
     return all_national_park_visits_data  
