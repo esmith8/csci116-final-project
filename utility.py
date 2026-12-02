@@ -7,6 +7,46 @@ from datetime import datetime
 from statsmodels.tsa.x13 import x13_arima_select_order, x13_arima_analysis, X13Error
 from pathlib import Path
 
+def connect_qcew_crosswalk_with_metro_mappings(qcew_crosswalk_path: str | Path,
+                                               metro_mappings_path: str | Path) -> tuple[list, dict]:
+    """This function provides the following two variables:
+    
+    msa_codes_of_interest - A list containing all MSA codes of interest
+    
+    county_to_msa_dict - A dictionary mapping all county codes to MSA codes"""
+    # metro_mappings columns
+    QCEW_MSA_CODE = "qcew_msa_code"
+
+    # qcew_crosswalk columns
+    COUNTY_CODE_COLUMN = "County Code"
+    MSA_CODE_COLUMN = "MSA Code"
+    
+    # Industry codes will be linked with metros later (after all dataframes are stored in the database),
+    # the important factor here is to get a list of all the unique QCEW MSA Codes.
+    # This way, only data pertaining to these MSA codes will be saved in the final dataframe, 
+    # greatly reducing the overall number of rows contained in the final dataframe.
+    metro_mappings = pd.read_csv(metro_mappings_path)
+    msa_codes_of_interest = metro_mappings[QCEW_MSA_CODE].unique().tolist()
+
+    # The correct mappings for 2024 and onward are contained in the third sheet
+    # Implemented Gemini Hydrogen 4.0's suggestion to use dtype str to ensure that the values aren't read in as numbers accidentally.
+    qcew_crosswalk = pd.read_excel(qcew_crosswalk_path, 
+                                   sheet_name = 2,
+                                   dtype = {COUNTY_CODE_COLUMN: str,
+                                            MSA_CODE_COLUMN: str})
+
+    # Subsetting crosswalk dataframe to only contain rows which contain MSA values of interest.
+    qcew_crosswalk = qcew_crosswalk[qcew_crosswalk[MSA_CODE_COLUMN].isin(msa_codes_of_interest)]
+
+    # Using the unique county to msa combinations, the county to msa dictionary can be populated.
+    county_to_msa_dict = {}
+    for _, row in qcew_crosswalk.iterrows():
+        county = row[COUNTY_CODE_COLUMN]
+        msa = row[MSA_CODE_COLUMN]
+        county_to_msa_dict[county] = msa
+
+    return msa_codes_of_interest, county_to_msa_dict
+
 def convert_daily_monthly_to_quarterly(df: pd.DataFrame, 
                                        aggregation_function: str = "mean",
                                        date_column_name: str = "date",
@@ -116,7 +156,7 @@ def to_time_series(
 
 def seasonally_adjust_series(df: pd.DataFrame,
                              columns_to_seasonally_adjust: list[str],
-                             x13_folder: str | Path,
+                             x13_folder: str,
                              date_col: str = "date",
                              sa_extension: str = "_sa") -> pd.DataFrame:
                             #  start: str | datetime | None = None,
