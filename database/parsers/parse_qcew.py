@@ -4,7 +4,7 @@ import re
 import pandas as pd
 from datetime import datetime
 from pathlib import Path
-from utility import seasonally_adjust_series
+from utility import seasonally_adjust_series, connect_qcew_crosswalk_with_metro_mappings
 
 # QCEW Industries of interest
 # Unfortunately, the number of files in the QCEW dataset is too large to process all at once. The initial code I wrote to loop through all of the
@@ -109,29 +109,8 @@ def parse_qcew(qcew_folder: str | Path,
                metro_mappings_path: str | Path,
                x13_folder: str) -> pd.DataFrame:
     
-    # Industry codes will be linked with metros later (after all dataframes are stored in the database),
-    # the important factor here is to get a list of all the unique QCEW MSA Codes.
-    # This way, only data pertaining to these MSA codes will be saved in the final dataframe, 
-    # greatly reducing the overall number of rows contained in the final dataframe.
-    metro_mappings = pd.read_csv(metro_mappings_path)
-    msa_codes_of_interest = metro_mappings[QCEW_MSA_CODE].unique().tolist()
-
-    # The correct mappings for 2024 and onward are contained in the third sheet
-    # Implemented Gemini Hydrogen 4.0's suggestion to use dtype str to ensure that the values aren't read in as numbers accidentally.
-    qcew_crosswalk = pd.read_excel(qcew_crosswalk_path, 
-                                   sheet_name = 2,
-                                   dtype = {COUNTY_CODE_COLUMN: str,
-                                            MSA_CODE_COLUMN: str})
-
-    # Subsetting crosswalk dataframe to only contain rows which contain MSA values of interest.
-    qcew_crosswalk = qcew_crosswalk[qcew_crosswalk[MSA_CODE_COLUMN].isin(msa_codes_of_interest)]
-
-    # Using the unique county to msa combinations, the county to msa dictionary can be populated.
-    county_to_msa_dict = {}
-    for _, row in qcew_crosswalk.iterrows():
-        county = row[COUNTY_CODE_COLUMN]
-        msa = row[MSA_CODE_COLUMN]
-        county_to_msa_dict[county] = msa
+    msa_codes_of_interest, county_to_msa_dict = connect_qcew_crosswalk_with_metro_mappings(qcew_crosswalk_path = qcew_crosswalk_path,
+                                                                                           metro_mappings_path = metro_mappings_path)
 
     list_of_industry_dataframes = []
     # Used Gemini Hydrogen 4.0 to find logic for iterating through subdirectories.
