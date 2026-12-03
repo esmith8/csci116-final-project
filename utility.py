@@ -1,11 +1,13 @@
 """This file contains functions and variables which are likely to be used within multiple scripts.
 Functions created using Gemini Hydrogen 4.0 include a comment of the form: # Used Gemini Hydrogen 4.0 to develop this logic."""
 
+import os
 import numpy as np
 import pandas as pd
 from datetime import datetime
 from statsmodels.tsa.x13 import x13_arima_select_order, x13_arima_analysis, X13Error
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 
 def connect_qcew_crosswalk_with_metro_mappings(qcew_crosswalk_path: str | Path,
                                                metro_mappings_path: str | Path) -> tuple[list, dict]:
@@ -195,3 +197,82 @@ def seasonally_adjust_series(df: pd.DataFrame,
 
     # Returning the new seasonally adjusted series.
     return df
+
+def _resolve_x13_path(x13_folder: str | Path | None) -> str:
+    # Previously, this function was not necessary but because of the line "list_of_seasonally_adjusted_dataframes = [f.result() for f in futures]"
+    # in the seasonally_adjust_dataframes function, it was necessary to expand the x13_folder to a hardcoded path, not just a relative one.
+    # Code below generated using Gemini Hydrogen 4.0
+    if not x13_folder:
+        raise ValueError(f"x13_folder is empty or None (got {x13_folder!r}). Check config_template.toml.")
+
+    resolved = Path(x13_folder).expanduser().resolve()
+    if not resolved.exists():
+        raise FileNotFoundError(
+            f"x13_folder does not exist: {resolved} (raw value: {x13_folder!r}, cwd: {os.getcwd()})"
+        )
+
+    if resolved.is_dir():
+        # I had to add "x13as_ascii.exe" to the list of candidates, as that is the version of x13 that I am using.
+        candidates = ("x13as_ascii.exe", "x13as.exe", "x12a.exe", "x13as", "x12a")
+        if not any((resolved / name).exists() for name in candidates):
+            files = [p.name for p in resolved.iterdir()]
+            raise FileNotFoundError(
+                f"No x13as/x12a executable in {resolved}. Found: {files}"
+            )
+
+    return str(resolved)
+
+def improved_seasonally_adjust_series(
+    group: pd.DataFrame,
+    columns_to_seasonally_adjust: list[str],
+    x13_folder: str,
+    date_col: str,
+    sa_extension: str = "_sa"
+) -> pd.DataFrame:
+    # Set index once per group so every column is already a time-indexed Series
+    indexed_group = group.set_index(date_col)
+
+    for col in columns_to_seasonally_adjust:
+        series = indexed_group[col]
+        log = False if (series.to_numpy() == 0).any() else None
+
+        try:
+            result = x13_arima_analysis(
+                endog=series,
+                x12path=x13_folder,
+                log=log,
+            )
+            indexed_group[col + sa_extension] = result.seasadj
+        except X13Error:
+            # Use np.nan to preserve float64 dtype instead of object dtype
+            indexed_group[col + sa_extension] = np.nan
+
+    return indexed_group.reset_index()
+
+def seasonally_adjust_dataframes(
+    list_of_dataframes: list[pd.DataFrame],
+    columns_to_seasonally_adjust: list[str],
+    x13_folder: str,
+    date_col: str,
+    sa_extension: str = "_sa",
+    max_workers: int | None = None,
+) -> list[pd.DataFrame]:
+    # Used Gemini Hydrogen 4.0 to implement parallelization to improve seasonal adjustment runtime
+    # because the original method was taking forever.
+    x13_folder = _resolve_x13_path(x13_folder)
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = [
+            executor.submit(
+                improved_seasonally_adjust_series,
+                current_dataframe,
+                columns_to_seasonally_adjust,
+                x13_folder,
+                date_col,
+                sa_extension
+            )
+            for current_dataframe in list_of_dataframes
+        ]
+
+        list_of_seasonally_adjusted_dataframes = [f.result() for f in futures]
+
+    return list_of_seasonally_adjusted_dataframes
