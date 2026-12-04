@@ -34,7 +34,7 @@ nahb_regional_hmi_path = 'data\t4-regional-hmi-history-202611.xls'
 implicit_regional_price_deflator_path = 'data\bea\MAIRPD_MSA_2008_2024.csv'
 regional_price_parities_by_msa_path = 'data\bea\MARPP_MSA_2008_2024.csv'
 state_personal_consumption_expenditures_path = 'data\bea\SAPCE1__ALL_AREAS_1997_2025.csv'
-state_quarterly_gdp = 'data\bea\SQGDP1__ALL_AREAS_2005_2026.csv'
+state_quarterly_gdp_path = 'data\bea\SQGDP1__ALL_AREAS_2005_2026.csv'
 
 # Known offenses monthly summary file path (2024 data and earlier)
 known_offenses_summary_path = 'data\known_offenses\known_offenses_summary_1996_2024.xlsx'
