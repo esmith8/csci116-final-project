@@ -108,106 +108,58 @@ fred_api_key = config[API_KEYS][FRED]
 
 x13_folder = str(make_config_path_relative(config["X13"]["x13_folder"])) # Needs to be a str because that is what statsmodels expects
 
-# known_offenses_df = get_known_offenses_quarterly_df(known_offenses_summary_path = known_offenses_summary_path,
-#     known_offenses_quarterly_folder = known_offenses_quarterly_folder,
-#     x13_folder = x13_folder)
+known_offenses_df = get_known_offenses_quarterly_df(known_offenses_summary_path = known_offenses_summary_path,
+    known_offenses_quarterly_folder = known_offenses_quarterly_folder,
+    x13_folder = x13_folder)
 
-# parse_airport_traffic(airport_traffic_folder = airport_traffic_folder)
+airport_traffic_df = parse_airport_traffic(airport_traffic_folder = airport_traffic_folder)
 
-# parse_google_trends(google_trends_folder = google_trends_folder)
+google_trends_df = parse_google_trends(google_trends_folder = google_trends_folder,
+                                       x13_folder = x13_folder)
 
-# national_park_df = parse_national_park_visits(national_park_recreational_visits_folder = national_park_recreational_visits_folder,
-#     x13_folder = x13_folder)
+national_park_df = parse_national_park_visits(national_park_recreational_visits_folder = national_park_recreational_visits_folder,
+    x13_folder = x13_folder)
 
-# national_park_df.to_excel("sa_test_national_park_visits.xlsx", index = False)
+qcew_df = parse_qcew(qcew_folder = qcew_folder,
+    qcew_crosswalk_path = qcew_crosswalk_path,
+    metro_mappings_path = metro_mappings_path,
+    x13_folder = x13_folder)
 
-# qcew_df = parse_qcew(qcew_folder = qcew_folder,
-#     qcew_crosswalk_path = qcew_crosswalk_path,
-#     metro_mappings_path = metro_mappings_path,
-#     x13_folder = x13_folder)
+start_time = time.time()
+print("Starting parsing of BPS housing permits")
+bps_housing_permits_df = parse_bps_housing_permits(bps_housing_permits_path = bps_housing_permits_path,
+    qcew_crosswalk_path = qcew_crosswalk_path,
+    metro_mappings_path = metro_mappings_path,
+    x13_folder = x13_folder)
+print(f"Finished parsing BPS housing permits after {(time.time() - start_time) / 60} minutes.")
 
-# qcew_df.to_excel("test_qcew.xlsx", index = False)
+labor_and_unemployment_df = parse_labor_and_unemployment(labor_and_unemployment_path = labor_and_unemployment_path,
+    metro_mappings_path = metro_mappings_path)
 
-# start_time = time.time()
+electricity_sales_df = parse_electricity_sales(electricity_sales_path = electricity_sales_path,
+    x13_folder = x13_folder)
 
-# print("Starting parsing of BPS housing permits")
+print("Starting parsing of natural gas consumption")
+start_time = time.time()
+natural_gas_consumption_df = parse_natural_gas_consumption(natural_gas_consumption_path = natural_gas_consumption_path,
+    x13_folder = x13_folder)
+print(f"Finished parsing natural gas consumption after {(time.time() - start_time) / 60} minutes.")
 
-# bps_housing_permits_df = parse_bps_housing_permits(bps_housing_permits_path = bps_housing_permits_path,
-#     qcew_crosswalk_path = qcew_crosswalk_path,
-#     metro_mappings_path = metro_mappings_path,
-#     x13_folder = x13_folder)
+nahb_national_df = parse_nahb_national(nahb_national_path)
+nahb_regional_df = parse_nahb_regional(nahb_regional_path)
 
-# bps_housing_permits_df.to_excel("improved_test_housing_permits_faster.xlsx", index = False)
-# print(f"Finished parsing BPS housing permits after {(time.time() - start_time) / 60} minutes.")
+state_quarterly_gdp_df = parse_state_quarterly_gdp(state_quarterly_gdp_path = state_quarterly_gdp_path,
+    x13_folder = x13_folder)
 
-# labor_and_unemployment_df = parse_labor_and_unemployment(labor_and_unemployment_path = labor_and_unemployment_path,
-#     metro_mappings_path = metro_mappings_path)
+irpd_df = parse_implicit_regional_price_deflator(implicit_regional_price_deflator_path = implicit_regional_price_deflator_path)
 
-# labor_and_unemployment_df.to_excel("test_labor_and_unemployment.xlsx", index = False)
+rpp_df = parse_regional_price_parities(regional_price_parities_by_msa_path = regional_price_parities_by_msa_path)
 
-# electricity_sales_df = parse_electricity_sales(electricity_sales_path = electricity_sales_path,
-#     x13_folder = x13_folder)
+pce_df = parse_state_personal_consumption_expenditures(state_personal_consumption_expenditures_path = state_personal_consumption_expenditures_path)
 
-# electricity_sales_df.to_excel("test_electricity_faster.xlsx", index = False)
+traffic_congestion_df = parse_traffic_congestion(traffic_congestion_path = traffic_congestion_path)
 
-# print("Starting parsing of natural gas consumption")
-
-# start_time = time.time()
-
-# natural_gas_consumption_df = parse_natural_gas_consumption(natural_gas_consumption_path = natural_gas_consumption_path,
-#     x13_folder = x13_folder)
-
-# natural_gas_consumption_df.to_excel("test_natural_gas_consumption.xlsx", index = False)
-
-# print(f"Finished parsing natural gas consumption after {(time.time() - start_time) / 60} minutes.")
-
-# nahb_national_df = parse_nahb_national(nahb_national_path)
-
-# nahb_national_df.to_excel("test_nahb_national.xlsx", index = False)
-
-
-
-# nahb_regional_df = parse_nahb_regional(nahb_regional_path)
-
-# nahb_regional_df.to_excel("test_nahb_regional.xlsx", index = False)
-
-
-
-# state_quarterly_gdp_df = parse_state_quarterly_gdp(state_quarterly_gdp_path = state_quarterly_gdp_path,
-#     x13_folder = x13_folder)
-
-# state_quarterly_gdp_df.to_excel("test_state_quarterly_gdp.xlsx", index = False)
-
-
-
-# irpd_df = parse_implicit_regional_price_deflator(implicit_regional_price_deflator_path = implicit_regional_price_deflator_path)
-
-# irpd_df.to_excel("test_irpd.xlsx", index = False)
-
-
-
-# rpp_df = parse_regional_price_parities(regional_price_parities_by_msa_path = regional_price_parities_by_msa_path)
-
-# rpp_df.to_excel("test_rpp.xlsx", index = False)
-
-
-
-# pce_df = parse_state_personal_consumption_expenditures(state_personal_consumption_expenditures_path = state_personal_consumption_expenditures_path)
-
-# pce_df.to_excel("test_pce.xlsx", index = False)
-
-
-
-# traffic_congestion_df = parse_traffic_congestion(traffic_congestion_path = traffic_congestion_path)
-
-# traffic_congestion_df.to_excel("test_traffic_congestion.xlsx", index = False)
-
-
-
-# state_tax_df = parse_state_taxes(state_tax_path = state_tax_path)
-
-# state_tax_df.to_excel("test_state_taxes.xlsx", index = False)
-
+state_tax_df = parse_state_taxes(state_tax_path = state_tax_path)
 enrollment_df = parse_enrollment(enrollment_path = enrollment_path)
 
 # It is necessary to extract all FRED codes from the metropolitan areas, census region, state, and national tables.
@@ -251,16 +203,34 @@ fred_series_codes_set.update(national_fred_code_list)
 # and remove any NA values as well.
 unique_fred_code_list = [fred_code for fred_code in fred_series_codes_set if not pd.isna(fred_code)]
 
-fred_series_df, fred_info_df = parse_fred_series(unique_fred_code_list, api_key = fred_api_key, x13_folder = x13_folder)
+fred_series_df, fred_info_df = parse_fred_series(unique_fred_code_list, api_key = fred_api_key)
 
 # Used Gemini Hydrogen 4.0 for dataframe sql table logic.
 dataframes = {
-    # "known_offenses": known_offenses_df,
-    # "traffic_congestion": traffic_congestion_df,
-    # "state_taxes": state_tax_df
+    "known_offenses": known_offenses_df,
+    "airport_traffic": airport_traffic_df,
+    "google_trends": google_trends_df,
+    "national_park_visits": national_park_df,
+    "qcew": qcew_df,
+    "bps_housing_permits": bps_housing_permits_df,
+    "labor_unemployment": labor_and_unemployment_df,
+    "electricity_sales": electricity_sales_df,
+    "natural_gas_consumption": natural_gas_consumption_df,
+    "nahb_national": nahb_national_df,
+    "nahb_regional": nahb_regional_df,
+    "state_gdp": state_quarterly_gdp_df,
+    "irpd": irpd_df,
+    "rpp": rpp_df,
+    "pce": pce_df,
+    "traffic_congestion": traffic_congestion_df,
+    "state_taxes": state_tax_df,
     "fred_data": fred_series_df,
     "fred_info": fred_info_df,
-    "enrollment": enrollment_df
+    "enrollment": enrollment_df,
+    "metro_mappings": metro_mappings_df,
+    "state_mappings": state_series_df,
+    "census_region_mappings": census_region_series_df,
+    "national_mappings": national_series_df
 }
 
 # Connect to (or create) the SQLite database
