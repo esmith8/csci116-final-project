@@ -187,38 +187,38 @@ for fred_code_column in metro_mapping_fred_code_column_list:
     fred_codes_of_interest = metro_mappings_df[fred_code_column].unique().tolist()
     fred_series_codes_set.update(fred_codes_of_interest)
 
-# census_region_series_df = pd.read_csv(census_region_series_path)
-# census_region_fred_code_column_list = [
-#     "rental_vacancy_rate_fred",
-#     "homeowner_vacancy_rate_fred",
-#     "homeownership_rate_fred"
-# ]
-# for fred_code_column in census_region_fred_code_column_list:
-#     fred_codes_of_interest = census_region_series_df[fred_code_column].unique().tolist()
-#     fred_series_codes_set.update(fred_codes_of_interest)
+census_region_series_df = pd.read_csv(census_region_series_path)
+census_region_fred_code_column_list = [
+    "rental_vacancy_rate_fred",
+    "homeowner_vacancy_rate_fred",
+    "homeownership_rate_fred"
+]
+for fred_code_column in census_region_fred_code_column_list:
+    fred_codes_of_interest = census_region_series_df[fred_code_column].unique().tolist()
+    fred_series_codes_set.update(fred_codes_of_interest)
 
-# state_series_df = pd.read_csv(state_series_path)
-# state_fred_code_column_list = [
-#     "rental_vacancy_rate_fred",
-#     "home_vacancy_rate_fred",
-#     "homeownership_rate_fred"
-# ]
-# for fred_code_column in state_fred_code_column_list:
-#     fred_codes_of_interest = state_series_df[fred_code_column].unique().tolist()
-#     fred_series_codes_set.update(fred_codes_of_interest)
+state_series_df = pd.read_csv(state_series_path)
+state_fred_code_column_list = [
+    "rental_vacancy_rate_fred",
+    "home_vacancy_rate_fred",
+    "homeownership_rate_fred"
+]
+for fred_code_column in state_fred_code_column_list:
+    fred_codes_of_interest = state_series_df[fred_code_column].unique().tolist()
+    fred_series_codes_set.update(fred_codes_of_interest)
 
-# national_series_df = pd.read_csv(national_series_path)
-# national_fred_code_list = national_series_df["fred_code"].unique().tolist()
-# fred_series_codes_set.update(national_fred_code_list)
+national_series_df = pd.read_csv(national_series_path)
+national_fred_code_list = national_series_df["fred_code"].unique().tolist()
+fred_series_codes_set.update(national_fred_code_list)
 
-# # Using list comprehension logic from Gemini Hydrogen 4.0 to convert the set to list
-# # and remove any NA values as well.
-# unique_fred_code_list = [fred_code for fred_code in fred_series_codes_set if not pd.isna(fred_code)]
+# Using list comprehension logic from Gemini Hydrogen 4.0 to convert the set to list
+# and remove any NA values as well.
+unique_fred_code_list = [fred_code for fred_code in fred_series_codes_set if not pd.isna(fred_code)]
 
-# fred_series_df, fred_info_df = parse_fred_series(unique_fred_code_list, api_key = fred_api_key)
+fred_series_df, fred_info_df = parse_fred_series(unique_fred_code_list, api_key = fred_api_key)
 
 # It is also necessary to extract all relevant region_id values from metropolitan areas to ensure that only
-# relevant zhvi rows are kept.
+# relevant ZHVI rows are kept.
 region_id_list = metro_mappings_df["region_id"].unique().tolist()
 
 zhvi_df = parse_zhvi(
