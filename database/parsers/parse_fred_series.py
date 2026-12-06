@@ -13,6 +13,7 @@ def parse_fred_series(list_of_fred_series: list[str],
     list_of_fred_dataframes = []
     list_of_fred_info = []
     for series_code in list_of_fred_series:
+        print(f"Parsing FRED Series: {series_code}")
         fred_series = fred.get_series(series_code)
         # Used Gemini Hydrogen 4.0 to convert the series to a dataframe
         fred_df = fred_series.rename_axis("date").reset_index(name="value")
