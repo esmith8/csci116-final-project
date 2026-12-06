@@ -19,4 +19,6 @@ def parse_enrollment(enrollment_path: Path | str) -> pd.DataFrame:
             "state"
         ]
     )
+    # Used Gemini Hydrogen 4.0 to shift the dates by 3 quarters, since Fall enrollment begins during Q3
+    enrollment_df["date"] = enrollment_df["date"] + pd.DateOffset(months=9)
     return enrollment_df
