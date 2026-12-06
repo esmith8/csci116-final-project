@@ -4,7 +4,7 @@ return a single dataframe containing all google trend data on a per-city basis."
 import pandas as pd
 from pathlib import Path
 
-from utility import convert_daily_monthly_to_quarterly
+from utility import convert_daily_monthly_to_quarterly, seasonally_adjust_dataframes
 
 ORIGINAL_DATE_COLUMN = "Time"
 DATE_COLUMN = "date"
@@ -12,7 +12,8 @@ CITY_COLUMN = "city"
 STATE_COLUMN = "state"
 INTEREST_COLUMN = "relative_interest"
 
-def parse_google_trends(google_trends_folder: str | Path) -> pd.DataFrame:
+def parse_google_trends(google_trends_folder: str | Path,
+                        x13_folder: str | Path) -> pd.DataFrame:
     # Guaranteeing that google_trends_folder is a Path, which can be iterated upon.
     google_trends_folder = Path(google_trends_folder)
 
@@ -40,7 +41,13 @@ def parse_google_trends(google_trends_folder: str | Path) -> pd.DataFrame:
             
             list_of_quarterly_google_trends_dataframes.append(google_trends_data_quarterly)
 
-    all_quarterly_google_trends_data = pd.concat(list_of_quarterly_google_trends_dataframes, ignore_index = True)
+    # Seasonally adjusting google trends data just in case
+    list_of_quarterly_google_trends_dataframes = seasonally_adjust_dataframes(
+        list_of_dataframes = list_of_quarterly_google_trends_dataframes,
+        columns_to_seasonally_adjust = [INTEREST_COLUMN],
+        x13_folder = x13_folder,
+        date_col = DATE_COLUMN
+    )
 
-    all_quarterly_google_trends_data.to_excel("test_google_trends.xlsx", index = False)
+    all_quarterly_google_trends_data = pd.concat(list_of_quarterly_google_trends_dataframes, ignore_index = True)
     return all_quarterly_google_trends_data    
