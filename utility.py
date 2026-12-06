@@ -80,7 +80,7 @@ def convert_daily_monthly_to_quarterly(df: pd.DataFrame,
         return grouped.mean(numeric_only=True)
     return grouped.sum(numeric_only=True)
 
-
+# Used Gemini Hydrogen 4.0 to develop this logic.
 def convert_annual_to_quarterly(
     df: pd.DataFrame,
     method: str = "repeat",
@@ -99,7 +99,7 @@ def convert_annual_to_quarterly(
         STATE_COLUMN
     ]
     Do not include the date_column_name in the group_columns parameter."""
-    # Used Gemini Hydrogen 4.0 to develop this logic.
+
     if method not in ("repeat", "divide", "interpolate"):
         raise ValueError("method must be 'repeat', 'divide', or 'interpolate'")
 
@@ -124,6 +124,62 @@ def convert_annual_to_quarterly(
     elif method == "interpolate":
         # Anchor the annual value on Q1 and clear Q2-Q4 so pandas interpolates between years
         df_q.loc[df_q.index % 4 != 0, num_cols] = np.nan
+
+        if group_cols:
+            df_q[num_cols] = df_q.groupby(group_cols)[num_cols].transform(
+                lambda s: s.interpolate(method="linear")
+            )
+        else:
+            df_q[num_cols] = df_q[num_cols].interpolate(method="linear")
+
+    return df_q
+
+# Used Gemini Hydrogen 4.0 to develop this function based on convert_annual_to_quarterly.
+def convert_semiannual_to_quarterly(
+    df: pd.DataFrame,
+    method: str = "repeat",
+    date_col: str = "date",
+    group_cols: list[str] | None = None,
+) -> pd.DataFrame:
+    """Expands each semiannual row into 2 quarterly rows (Jan 1 & Apr 1 for H1, Jul 1 & Oct 1 for H2).
+    
+    method - "repeat" by default, "divide" or "interpolate" when specified
+
+    date_column_name - "date" by default
+
+    group_columns - A list of column names which should be used for grouping interpolated rows. For example,
+    group_columns = [
+        CITY_COLUMN,
+        STATE_COLUMN
+    ]
+    Do not include the date_column_name in the group_columns parameter."""
+    if method not in ("repeat", "divide", "interpolate"):
+        raise ValueError("method must be 'repeat', 'divide', or 'interpolate'")
+
+    df = df.copy()
+    df[date_col] = pd.to_datetime(df[date_col])
+
+    sort_cols = (group_cols or []) + [date_col]
+    df = df.sort_values(sort_cols).reset_index(drop=True)
+
+    df_q = df.loc[df.index.repeat(2)].reset_index(drop=True)
+    years = df[date_col].dt.year.repeat(2).reset_index(drop=True)
+
+    # Map H1 (months 1–6) -> [1, 4] and H2 (months 7–12) -> [7, 10]
+    base_months = np.where(df[date_col].dt.month >= 7, 7, 1).repeat(2)
+    months = base_months + np.tile([0, 3], len(df))
+    df_q[date_col] = pd.to_datetime({"year": years, "month": months, "day": 1})
+
+    exclude = set(sort_cols)
+    num_cols = [
+        c for c in df_q.select_dtypes(include="number").columns if c not in exclude
+    ]
+
+    if method == "divide":
+        df_q[num_cols] = df_q[num_cols] / 2
+    elif method == "interpolate":
+        # Anchor the semiannual value on Q1/Q3 and clear Q2/Q4 so pandas interpolates between periods
+        df_q.loc[df_q.index % 2 != 0, num_cols] = np.nan
 
         if group_cols:
             df_q[num_cols] = df_q.groupby(group_cols)[num_cols].transform(
