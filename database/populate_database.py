@@ -32,6 +32,7 @@ from parsers.parse_traffic_congestion import parse_traffic_congestion
 from parsers.parse_state_taxes import parse_state_taxes
 from parsers.parse_fred_series import parse_fred_series
 from parsers.parse_enrollment import parse_enrollment
+from parsers.parse_zhvi import parse_zhvi
 
 # Initial dictionary keys
 API_KEYS = "API_KEYS"
@@ -46,6 +47,11 @@ CENSUS_REGION_SERIES_PATH = "census_region_series_path"
 ENROLLMENT_PATH = "enrollment_path"
 NATIONAL_SERIES_PATH = "national_series_path"
 STATE_SERIES_PATH = "state_series_path"
+
+CONDO_HOME_PATH  = "condo_home_path"
+SINGLE_FAMILY_HOME_PATH = "single_family_home_path"
+SINGLE_FAMILY_RENTAL_PATH = "single_family_rental_path"
+MULTI_FAMILY_RENTAL_PATH = "multi_family_rental_path"
 
 KNOWN_OFFENSES_QUARTERLY_FOLDER = "known_offenses_quarterly_folder"
 KNOWN_OFFENSES_SUMMARY_PATH = "known_offenses_summary_path"
@@ -81,6 +87,11 @@ census_region_series_path = make_config_path_relative(config[DATA_INFO][CENSUS_R
 enrollment_path = make_config_path_relative(config[DATA_INFO][ENROLLMENT_PATH])
 national_series_path = make_config_path_relative(config[DATA_INFO][NATIONAL_SERIES_PATH])
 state_series_path = make_config_path_relative(config[DATA_INFO][STATE_SERIES_PATH])
+
+condo_home_path = make_config_path_relative(config[DATA_PATHS][CONDO_HOME_PATH])
+single_family_home_path = make_config_path_relative(config[DATA_PATHS][SINGLE_FAMILY_HOME_PATH])
+single_family_rental_path = make_config_path_relative(config[DATA_PATHS][SINGLE_FAMILY_RENTAL_PATH])
+multi_family_rental_path = make_config_path_relative(config[DATA_PATHS][MULTI_FAMILY_RENTAL_PATH])
 
 known_offenses_quarterly_folder = make_config_path_relative(config[DATA_FOLDERS][KNOWN_OFFENSES_QUARTERLY_FOLDER])
 known_offenses_summary_path = make_config_path_relative(config[DATA_PATHS][KNOWN_OFFENSES_SUMMARY_PATH])
@@ -165,7 +176,8 @@ enrollment_df = parse_enrollment(enrollment_path = enrollment_path)
 # It is necessary to extract all FRED codes from the metropolitan areas, census region, state, and national tables.
 fred_series_codes_set = set()
 metro_mappings_df = pd.read_csv(metro_mappings_path, dtype={"area_fips_code": str,
-                                                            "st_fips_code": str})
+                                                            "st_fips_code": str,
+                                                            "region_id": str})
 metro_mapping_fred_code_column_list = [
     "private_housing_units_permit_code_sa_fred",
     "population_fred",
@@ -175,35 +187,48 @@ for fred_code_column in metro_mapping_fred_code_column_list:
     fred_codes_of_interest = metro_mappings_df[fred_code_column].unique().tolist()
     fred_series_codes_set.update(fred_codes_of_interest)
 
-census_region_series_df = pd.read_csv(census_region_series_path)
-census_region_fred_code_column_list = [
-    "rental_vacancy_rate_fred",
-    "homeowner_vacancy_rate_fred",
-    "homeownership_rate_fred"
-]
-for fred_code_column in census_region_fred_code_column_list:
-    fred_codes_of_interest = census_region_series_df[fred_code_column].unique().tolist()
-    fred_series_codes_set.update(fred_codes_of_interest)
+# census_region_series_df = pd.read_csv(census_region_series_path)
+# census_region_fred_code_column_list = [
+#     "rental_vacancy_rate_fred",
+#     "homeowner_vacancy_rate_fred",
+#     "homeownership_rate_fred"
+# ]
+# for fred_code_column in census_region_fred_code_column_list:
+#     fred_codes_of_interest = census_region_series_df[fred_code_column].unique().tolist()
+#     fred_series_codes_set.update(fred_codes_of_interest)
 
-state_series_df = pd.read_csv(state_series_path)
-state_fred_code_column_list = [
-    "rental_vacancy_rate_fred",
-    "home_vacancy_rate_fred",
-    "homeownership_rate_fred"
-]
-for fred_code_column in state_fred_code_column_list:
-    fred_codes_of_interest = state_series_df[fred_code_column].unique().tolist()
-    fred_series_codes_set.update(fred_codes_of_interest)
+# state_series_df = pd.read_csv(state_series_path)
+# state_fred_code_column_list = [
+#     "rental_vacancy_rate_fred",
+#     "home_vacancy_rate_fred",
+#     "homeownership_rate_fred"
+# ]
+# for fred_code_column in state_fred_code_column_list:
+#     fred_codes_of_interest = state_series_df[fred_code_column].unique().tolist()
+#     fred_series_codes_set.update(fred_codes_of_interest)
 
-national_series_df = pd.read_csv(national_series_path)
-national_fred_code_list = national_series_df["fred_code"].unique().tolist()
-fred_series_codes_set.update(national_fred_code_list)
+# national_series_df = pd.read_csv(national_series_path)
+# national_fred_code_list = national_series_df["fred_code"].unique().tolist()
+# fred_series_codes_set.update(national_fred_code_list)
 
-# Using list comprehension logic from Gemini Hydrogen 4.0 to convert the set to list
-# and remove any NA values as well.
-unique_fred_code_list = [fred_code for fred_code in fred_series_codes_set if not pd.isna(fred_code)]
+# # Using list comprehension logic from Gemini Hydrogen 4.0 to convert the set to list
+# # and remove any NA values as well.
+# unique_fred_code_list = [fred_code for fred_code in fred_series_codes_set if not pd.isna(fred_code)]
 
-fred_series_df, fred_info_df = parse_fred_series(unique_fred_code_list, api_key = fred_api_key)
+# fred_series_df, fred_info_df = parse_fred_series(unique_fred_code_list, api_key = fred_api_key)
+
+# It is also necessary to extract all relevant region_id values from metropolitan areas to ensure that only
+# relevant zhvi rows are kept.
+region_id_list = metro_mappings_df["region_id"].unique().tolist()
+
+zhvi_df = parse_zhvi(
+    condo_home_path = condo_home_path,
+    single_family_home_path = single_family_home_path,
+    single_family_rental_path = single_family_rental_path,
+    multi_family_rental_path = multi_family_rental_path,
+    region_id_list = region_id_list,
+    x13_folder = x13_folder
+)
 
 # Used Gemini Hydrogen 4.0 for dataframe sql table logic.
 dataframes = {
@@ -230,7 +255,8 @@ dataframes = {
     "metro_mappings": metro_mappings_df,
     "state_mappings": state_series_df,
     "census_region_mappings": census_region_series_df,
-    "national_mappings": national_series_df
+    "national_mappings": national_series_df,
+    "zhvi": zhvi_df
 }
 
 # Connect to (or create) the SQLite database
