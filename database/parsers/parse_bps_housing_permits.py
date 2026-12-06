@@ -3,7 +3,7 @@
 import pandas as pd
 from datetime import datetime
 from pathlib import Path
-from utility import seasonally_adjust_dataframes, convert_daily_monthly_to_quarterly, connect_qcew_crosswalk_with_metro_mappings
+from utility import seasonally_adjust_series, convert_daily_monthly_to_quarterly, connect_qcew_crosswalk_with_metro_mappings
 
 ################ BPS Columns of interest ################
 
@@ -122,7 +122,7 @@ def parse_bps_housing_permits(bps_housing_permits_path: str | Path,
     # Used Gemini Hydrogen 4.0 to find the map function to create a new column based on the dictionary key-value pairs.
     bps_housing_permits_data[MSA_CODE] = bps_housing_permits_data[COUNTY_CODE].map(county_to_msa_dict)
 
-    list_of_quarterly_msa_dataframes = []
+    list_of_complete_dataframes = []
     for msa_code in msa_codes_of_interest:
         list_of_msa_dataframes = []
         bps_housing_permits_msa_subset = bps_housing_permits_data[bps_housing_permits_data[MSA_CODE] == msa_code]
@@ -158,16 +158,22 @@ def parse_bps_housing_permits(bps_housing_permits_path: str | Path,
                                                              MSA_CODE
                                                          ])
 
-        list_of_quarterly_msa_dataframes.append(full_msa_df)
-    
+        try:
+            seasonally_adjusted_msa_df = seasonally_adjust_series(df = full_msa_df,
+                                                                  columns_to_seasonally_adjust = COLUMNS_TO_SUM,
+                                                                  x13_folder = x13_folder,
+                                                                  date_col = DATE)
+            list_of_complete_dataframes.append(seasonally_adjusted_msa_df)
+        except AttributeError as e:
+            # There was inconsistency between dates/quarters for this MSA and industry code combination.
+            # Skipping over this to continue seasonal adjustment for other series.
+            list_of_complete_dataframes.append(full_msa_df)
 
     # It is now necessary to concatenate all MSA dataframes into one combined dataframe for the final output
-    list_of_complete_dataframes = seasonally_adjust_dataframes(
-        list_of_dataframes = list_of_quarterly_msa_dataframes,
-        columns_to_seasonally_adjust = COLUMNS_TO_SUM,
-        x13_folder = x13_folder,
-        date_col = DATE
-    )
     full_bps_housing_permits_dataframe = pd.concat(list_of_complete_dataframes, ignore_index = True)
+
+    # Seasonal adjustment caused some values to go lower than 0, used Gemini Hydrogen 4.0 to convert these values to 0 since less than 0 isn't possible.
+    num_cols = full_bps_housing_permits_dataframe.select_dtypes(include=["int", "float"]).columns
+    full_bps_housing_permits_dataframe[num_cols] = full_bps_housing_permits_dataframe[num_cols].clip(lower=0)
 
     return full_bps_housing_permits_dataframe
