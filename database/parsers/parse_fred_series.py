@@ -8,8 +8,7 @@ from utility import convert_annual_to_quarterly, convert_daily_monthly_to_quarte
 from fredapi import Fred
 
 def parse_fred_series(list_of_fred_series: list[str],
-                      api_key: str,
-                      x13_folder: Path | str) -> tuple[pd.DataFrame, pd.DataFrame]:
+                      api_key: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     fred = Fred(api_key = api_key)
     list_of_fred_dataframes = []
     list_of_fred_info = []
@@ -28,38 +27,35 @@ def parse_fred_series(list_of_fred_series: list[str],
         # Used Gemini Hydrogen 4.0 to convert the series to a dataframe
         fred_df = fred_series.rename_axis("date").reset_index(name="value")
 
-        # Adding the series code as an additional column, so the source of this series
-        # can be identified and matched to the relevant rows later (based on the series code)
-        fred_df["series_code"] = series_code
-
         # Used Gemini Hydrogen 4.0 to get the information from FRED about the series frequency
         info = fred.get_series_info(series_code)
         api_calls += 1
         frequency = info["frequency"]
-
-        if frequency in ["Daily",
-                         "Weekly",
-                         "Biweekly",
-                         "Monthly"]:
+        freq_lower = frequency.lower() # Used Gemini Hydrogen 4.0 to improve frequency checking logic.
+        if any(f in freq_lower for f in ["daily", "weekly", "biweekly", "monthly"]):
             fred_df = convert_daily_monthly_to_quarterly(
                 df = fred_df,
                 aggregation_function = "mean",
                 date_column_name = "date"
             )
 
-        elif frequency == "Annual":
+        elif "annual" in freq_lower:
             fred_df = convert_annual_to_quarterly(
                 df = fred_df,
                 method = "interpolate",
                 date_col = "date"
             )
 
-        elif frequency == "Semiannual":
+        elif "semiannual" in freq_lower:
             fred_df = convert_semiannual_to_quarterly(
                 df = fred_df,
                 method = "interpolate",
                 date_col = "date"
             )
+
+        # Adding the series code as an additional column, so the source of this series
+        # can be identified and matched to the relevant rows later (based on the series code)
+        fred_df["series_code"] = series_code
 
         # Now that the frequency of the dataframe is quarterly, it can
         # be appended to the list of fred dataframes
