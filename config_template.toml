@@ -13,6 +13,10 @@ database_path = "housing_variables.db"
 # The qcew county to MSA crosswalk is necessary to aggregate county-level data to MSA-level data.
 qcew_county_msa_crosswalk_path = 'data_info\qcew-county-msa-csa-crosswalk.xlsx'
 metropolitan_area_mappings_path = 'data_info\places_to_live - metropolitan_area_mappings.csv'
+census_region_series_path = 'data_info\places_to_live - census_region_series.csv'
+enrollment_path = 'data_info\places_to_live - enrollment.csv'
+national_series_path = 'data_info\places_to_live - national_series.csv'
+state_series_path = 'data_info\places_to_live - state_series.csv'
 
 [DATA_PATHS]
 # The housing and rental price paths folder contains the files for home and rental prices
