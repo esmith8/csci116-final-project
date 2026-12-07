@@ -11,6 +11,7 @@ library(DBI)
 library(RSQLite)
 library(dplyr)
 library(tidyr)
+library(glue)
 ```
 
 
@@ -100,7 +101,7 @@ rownames(national_df) = NULL
 ## Creating a list of individual city dataframes
 ```{r}
 # Defining logic to create an individual MSA-level dataframe.
-test_row = metro_mappings[1, ]
+test_row = metro_mappings[10, ]
 test_row
 ```
 
@@ -266,10 +267,83 @@ create_msa_dataframe = function(row){
   df_list = append_item_to_list(df_list, electricity_sales_wide)
   
   #######################################################################################
-  # 
+  # Enrollment
+  #######################################################################################
+  if (!is.na(college)){
+    enrollment_subset = enrollment[enrollment$institution == college, c("date", "enrollment")]
+    df_list = append_item_to_list(df_list, enrollment_subset)
+  }
+  
+  #######################################################################################
+  # Google Trends
+  #######################################################################################
+  google_trends_subset = google_trends[(google_trends$city == city) & 
+                                       (google_trends$state == state), ]
+  relative_interest = if (!all(is.na(google_trends_subset$relative_interest_sa))) "relative_interest_sa" else "relative_interest"
+  
+  google_trends_subset = google_trends_subset[, c("date", relative_interest), drop = FALSE]
+  rownames(google_trends_subset) = NULL
+  
+  df_list = append_item_to_list(df_list, google_trends_subset)
+  
+  #######################################################################################
+  # IRPD (Implicit Regional Price Deflator)
+  #######################################################################################
+  irpd_subset = irpd[irpd$msa_code == area_fips_code, c("date", "value")]
+  irpd_subset = rename_column(irpd_subset, "value", "irpd")
+  
+  df_list = append_item_to_list(df_list, irpd_subset)
+  
+  #######################################################################################
+  # Known Offenses (Total, Violent, and Property Crime)
+  #######################################################################################
+  city_lower = tolower(city)
+  state_lower = tolower(state)
+  known_offenses_subset = known_offenses[(known_offenses$city == city_lower) &
+                                         (known_offenses$state == state_lower), ]
+  total_crime = if (!all(is.na(known_offenses_subset$total_crime_sa))) "total_crime_sa" else "total_crime"
+  total_property_crime = if (!all(is.na(known_offenses_subset$total_property_crime))) "total_property_crime_sa" else "total_property_crime"
+  total_violent_crime = if (!all(is.na(known_offenses_subset$total_violent_crime_sa))) "total_violent_crime_sa" else "total_violent_crime"
+  known_offenses_subset = known_offenses_subset[, c("date", total_crime, total_property_crime, total_violent_crime), drop = FALSE]
+  rownames(known_offenses_subset) = NULL
+  
+  df_list = append_item_to_list(df_list, known_offenses_subset)
+  
+  #######################################################################################
+  # Labor and Unemployment
+  #######################################################################################
+  # Unemployment rate is the only variable of interest here
+  unemployment_rate = labor_unemployment[labor_unemployment$area_fips_code == area_fips_code, c("date", "unemployment_rate_avg")]
+  df_list = append_item_to_list(df_list, unemployment_rate)
+  
+  #######################################################################################
+  # NAHB HMI Regional
+  #######################################################################################
+  census_region = state_mapping_row$census_region
+  regional_hmi = nahb_regional[nahb_regional$region == census_region, c("date", "hmi")]
+  df_list = append_item_to_list(df_list, regional_hmi)
+  
+  #######################################################################################
+  # National Park Visits
+  #######################################################################################
+  subset_national_park = function(df_list, national_park_name){
+    national_park_visits_subset = national_park_visits[national_park_visits$park_name == national_park_name, c("date",
+                                                                                                               "total_visits_sa")]
+    national_park_name_clean = gsub(" ", "_", tolower(national_park_name)) # Cleaning logic generated using Gemini Hydrogen 4.0
+    national_park_visits_subset = rename_column(national_park_visits_subset, "total_visits_sa", paste0(national_park_name_clean, "_total_visits_sa"))
+    df_list = append_item_to_list(df_list, national_park_visits_subset)
+    return(df_list)
+  }
+  valid_parks = unique(na.omit(c(national_park1, national_park2, national_park3, national_park4)))
+  for (national_park_name in valid_parks){
+    df_list = subset_national_park(df_list, national_park_name)
+  }
+  
+  #######################################################################################
+  # Natural Gas Consumption
   #######################################################################################
   
-  return(electricity_sales_wide)
+  return(df_list)
 }
 
 create_msa_dataframe(test_row)
