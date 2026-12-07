@@ -68,8 +68,8 @@ def parse_natural_gas_consumption(natural_gas_consumption_path: str | Path,
     )
 
     # Used Gemini Hydrogen 4.0 to remove rows beginning or ending with 0/NA values. This is because the most recent data is showing up as 0 (like 2026 Q1 and Q2),
-    # so it is best to remove those rows from consideration.
-    def trim_leading_trailing_zeros_na(df: pd.DataFrame) -> pd.DataFrame:
+    # so it is best to remove those rows from consideration. Additionally, other 0 values are linearly interpolated so the data doesn't have to be removed.
+    def trim_and_interpolate_zeros_na(df: pd.DataFrame) -> pd.DataFrame:
         df = df.sort_values(DATE).reset_index(drop=True)
         valid_mask = df[VALUE].notna() & (df[VALUE] != 0)
 
@@ -78,14 +78,23 @@ def parse_natural_gas_consumption(natural_gas_consumption_path: str | Path,
 
         first_valid_idx = valid_mask.idxmax()
         last_valid_idx = valid_mask[::-1].idxmax()
-        return df.loc[first_valid_idx:last_valid_idx].reset_index(drop=True)
+        df = df.loc[first_valid_idx:last_valid_idx].reset_index(drop=True)
+
+        # Linearly interpolate any remaining interior 0/NA runs of arbitrary length
+        df[VALUE] = (
+            df[VALUE]
+            .astype(float)
+            .replace(0.0, float("nan"))
+            .interpolate(method="linear")
+        )
+        return df
 
     # Used Gemini Hydrogen 4.0 to improve the speed of seasonal adjustment by using groupby and a new and improved
     # seasonal adjustment function which uses parallelization
     list_of_natural_gas_consumption_dataframes = [
         trimmed_group
         for _, group in natural_gas_consumption_data.groupby(UNIQUE_COLUMNS, sort = False)
-        if not (trimmed_group := trim_leading_trailing_zeros_na(group)).empty
+        if not (trimmed_group := trim_and_interpolate_zeros_na(group)).empty
     ]
 
     list_of_seasonally_adjusted_natural_gas_consumption_dataframes = seasonally_adjust_dataframes(
