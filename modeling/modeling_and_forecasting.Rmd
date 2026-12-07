@@ -1,0 +1,199 @@
+---
+title: "CSCI 116 Final Project - Modeling"
+author: "Evan Smith"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+library(RcppTOML)
+library(DBI)
+library(RSQLite)
+library(dplyr)
+library(tidyr)
+```
+
+
+# Loading Tables From Database
+```{r}
+# Setting working directory one level above, which is where config_template.toml is
+setwd("..")
+# Used Gemini Hydrogen 4.0 for TOML reading and database connection logic
+config = parseTOML("config_template.toml")
+database_path = config$DATABASE$database_path
+
+# Establishing SQLite database connection
+con = dbConnect(RSQLite::SQLite(), dbname = database_path)
+
+# Ensures that the connection closes automatically
+on.exit(dbDisconnect(con), add = TRUE)
+
+# Reading all tables into a named list of dataframes
+tables = dbListTables(con)
+all_tables = setNames(
+  lapply(tables, function(tbl) dbReadTable(con, tbl)),
+         tables
+)
+
+metro_mappings = all_tables[["metro_mappings"]]
+airport_traffic = all_tables[["airport_traffic"]]
+bps_housing_permits = all_tables[["bps_housing_permits"]]
+census_region_mappings = all_tables[["census_region_mappings"]]
+electricity_sales = all_tables[["electricity_sales"]]
+enrollment = all_tables[["enrollment"]]
+fred_data = all_tables[["fred_data"]]
+fred_info = all_tables[["fred_info"]]
+google_trends = all_tables[["google_trends"]]
+irpd = all_tables[["irpd"]]
+known_offenses = all_tables[["known_offenses"]]
+labor_unemployment = all_tables[["labor_unemployment"]]
+nahb_national = all_tables[["nahb_national"]]
+nahb_regional = all_tables[["nahb_regional"]]
+national_mappings = all_tables[["national_mappings"]]
+national_park_visits = all_tables[["national_park_visits"]]
+natural_gas_consumption = all_tables[["natural_gas_consumption"]]
+pce = all_tables[["pce"]]
+qcew = all_tables[["qcew"]]
+rpp = all_tables[["rpp"]]
+state_gdp = all_tables[["state_gdp"]]
+state_mappings = all_tables[["state_mappings"]]
+state_taxes = all_tables[["state_taxes"]]
+traffic_congestion = all_tables[["traffic_congestion"]]
+zhvi = all_tables[["zhvi"]]
+head(metro_mappings, 3)
+tail(metro_mappings, 3)
+```
+
+## Creating wide fred dataframe for easier data connection using 
+```{r}
+# Found unique function through Gemini Hydrogen 4.0
+national_fred_codes = unique(national_mappings$fred_code)
+
+# Used Bing AI Overview to create a column renaming function
+rename_column = function(df, old_column_name, new_column_name){
+  names(df)[names(df) == old_column_name] = new_column_name
+  return(df)
+}
+
+get_fred_series = function(series_code){
+  # Used Gemini Hydrogen 4.0 to figure out the correct way to subset fred_data to only keep the columns of interest
+  out = fred_data[fred_data$series_code == series_code, c("date", "value"), drop = FALSE]
+  out = rename_column(out, "value", series_code)
+  return(out)
+}
+
+# Used Gemini Hydrogen 4.0 to outer merge all national FRED series into one dataframe
+# 1. Create a list of individual series data frames
+national_series_list <- lapply(national_fred_codes, get_fred_series)
+
+# 2. Outer merge all data frames on "date"
+national_df <- Reduce(
+  function(x, y) merge(x, y, by = "date", all = TRUE),
+  national_series_list
+)
+
+# 3. Sort chronologically and reset row names
+national_df <- national_df[order(national_df$date), ]
+rownames(national_df) <- NULL
+```
+
+## Creating a list of individual city dataframes
+```{r}
+# Defining logic to create an individual MSA-level dataframe.
+test_row = metro_mappings[1, ]
+test_row
+```
+
+```{r}
+# Used Gemini Hydrogen 4.0 to get logic for appending an item to the end of a list, made it a function for reusability.
+append_item_to_list = function(current_list, item){
+  current_list[[length(current_list) + 1]] = item
+  return (current_list)
+}
+
+create_msa_dataframe = function(row){
+  df_list = list() # Will contain all dataframes to be outer merged at the end
+  
+  city = row$city
+  state = row$state
+  state_full = row$state_full
+  national_park1 = row$national_park1
+  national_park2 = row$national_park2
+  national_park3 = row$national_park3
+  national_park4 = row$national_park4
+  private_housing_units_permit_code_sa_fred = row$private_housing_units_permit_code_sa_fred
+  college = row$college1
+  airport_code1 = row$airport_code1
+  airport_code2 = row$airport_code2
+  population_fred_code = row$population_fred
+  area_fips_code = row$area_fips_code
+  qcew_msa_code = row$qcew_msa_code
+  cpi_fred_code = row$consumer_price_index_all_items_fred
+  tourism_website = row$tourism_website
+  
+  # State level connections
+  state_mapping_row = state_mappings[state_mappings$state == state, ]
+  state_rental_vacancy_rate_fred_code = state_mapping_row$rental_vacancy_rate_fred
+  state_home_vacancy_rate_fred_code = state_mapping_row$home_vacancy_rate_fred
+  state_homeownership_rate_fred_code = state_mapping_row$homeownership_rate_fred
+  # State-level dataframes
+  state_rental_vacancy_rate_df = get_fred_series(state_rental_vacancy_rate_fred_code)
+  state_home_vacancy_rate_df = get_fred_series(state_home_vacancy_rate_fred_code)
+  state_homeownership_rate_df = get_fred_series(state_homeownership_rate_fred_code)
+  df_list = append_item_to_list(df_list, state_rental_vacancy_rate_df)
+  df_list = append_item_to_list(df_list, state_home_vacancy_rate_df)
+  df_list = append_item_to_list(df_list, state_homeownership_rate_df)
+  
+  # Airport traffic using airport_code1
+  if (!is.na(airport_code1)){
+    airport_traffic_subset = airport_traffic[airport_traffic$airport_code == airport_code1, c("date", "traffic_type", "traffic_annual_rate")]
+    
+    # Used Gemini Hydrogen 4.0 to pivot airport_traffic_subset wide and make the names "freight_tons", "mail_tons", and "passengers"
+    # 1. Convert traffic_type to lowercase and replace spaces with underscores
+    airport_traffic_subset$traffic_type <- gsub(" ", "_", tolower(airport_traffic_subset$traffic_type))
+    
+    # 2. Pivot from long to wide
+    airport_traffic_wide <- reshape(
+      airport_traffic_subset,
+      idvar = "date",
+      timevar = "traffic_type",
+      direction = "wide"
+    )
+    
+    # 3. Remove the automatic "traffic_annual_rate." prefix from column names
+    names(airport_traffic_wide) <- sub("^traffic_annual_rate\\.", "", names(airport_traffic_wide))
+    rownames(airport_traffic_wide) <- NULL
+    df_list = append_item_to_list(df_list, airport_traffic_wide)
+  }
+  
+  if (!is.na(airport_code2)){
+    airport_traffic_subset = airport_traffic[airport_traffic$airport_code == airport_code1, c("date", "traffic_type", "traffic_annual_rate")]
+    
+    # Used Gemini Hydrogen 4.0 to pivot airport_traffic_subset wide and make the names "freight_tons", "mail_tons", and "passengers"
+    # 1. Convert traffic_type to lowercase and replace spaces with underscores
+    airport_traffic_subset$traffic_type <- gsub(" ", "_", tolower(airport_traffic_subset$traffic_type))
+    
+    # 2. Pivot from long to wide
+    airport_traffic_wide <- reshape(
+      airport_traffic_subset,
+      idvar = "date",
+      timevar = "traffic_type",
+      direction = "wide"
+    )
+    
+    # 3. Remove the automatic "traffic_annual_rate." prefix from column names
+    names(airport_traffic_wide) <- sub("^traffic_annual_rate\\.", "", names(airport_traffic_wide))
+    rownames(airport_traffic_wide) <- NULL
+    df_list = append_item_to_list(df_list, airport_traffic_wide)
+  }
+  
+  return (airport_traffic_wide)
+}
+
+create_msa_dataframe(test_row)
+```
+
+```{r}
+# Iterating through each metro_mapping row dataframe to create full city dataframes.
+
+```
