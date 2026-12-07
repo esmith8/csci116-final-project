@@ -40,7 +40,7 @@ def parse_state_personal_consumption_expenditures(state_personal_consumption_exp
     # However, additional processing is still required. The first step is to drop all unnecessary columns.
 
     COLUMNS_TO_DROP = [
-        "GeoName",
+        "GeoFIPS",
         "Region",
         "TableName",
         "LineCode",
@@ -48,7 +48,7 @@ def parse_state_personal_consumption_expenditures(state_personal_consumption_exp
     ]
 
     COLUMN_RENAME_DICT = {
-        "GeoFIPS": "msa_code",
+        "GeoName": "state_full",
         "Description": "description",
         "Unit": "unit",
         "Value": "value",
@@ -56,7 +56,7 @@ def parse_state_personal_consumption_expenditures(state_personal_consumption_exp
     }
 
     COLUMNS_TO_GROUP_BY = [
-        "msa_code",
+        "state_full",
         "description",
         "unit"
     ]
