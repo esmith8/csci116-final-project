@@ -342,6 +342,32 @@ create_msa_dataframe = function(row){
   #######################################################################################
   # Natural Gas Consumption
   #######################################################################################
+  subset_natural_gas = function(df_list, process_name){
+    natural_gas_subset = natural_gas_consumption[(natural_gas_consumption$process_name == process_name) &
+                                                 (natural_gas_consumption$state == state), ]
+    value = if (!all(is.na(natural_gas_subset$value_sa))) "value_sa" else "value"
+    natural_gas_subset = natural_gas_subset[, c("date", value), drop = FALSE]
+    rownames(natural_gas_subset) = NULL
+    
+    process_name_clean = gsub(" ", "_", tolower(process_name)) # Cleaning logic generated using Gemini Hydrogen 4.0
+    natural_gas_subset = rename_column(natural_gas_subset, value, paste0(process_name_clean, "_", value))
+    df_list = append_item_to_list(df_list, natural_gas_subset)
+    return(df_list)
+  }
+  natural_gas_process_name = c("Commercial Consumption", "Industrial Consumption", "Residential Consumption")
+  for (process_name in natural_gas_process_name){
+    df_list = subset_natural_gas(df_list, process_name)
+  }
+  
+  #######################################################################################
+  # Personal Consumption Expenditures
+  #######################################################################################
+  subset_pce = function(df_list, pce-description){
+    pce_subset = pce[(pce$msa_code == area_fips_code)]
+  }
+  
+  pce_descriptions = unique(na.omit(pce$description))
+  
   
   return(df_list)
 }
