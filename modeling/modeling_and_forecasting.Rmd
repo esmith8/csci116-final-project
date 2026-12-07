@@ -84,17 +84,17 @@ get_fred_series = function(series_code){
 
 # Used Gemini Hydrogen 4.0 to outer merge all national FRED series into one dataframe
 # 1. Create a list of individual series data frames
-national_series_list <- lapply(national_fred_codes, get_fred_series)
+national_series_list = lapply(national_fred_codes, get_fred_series)
 
 # 2. Outer merge all data frames on "date"
-national_df <- Reduce(
+national_df = Reduce(
   function(x, y) merge(x, y, by = "date", all = TRUE),
   national_series_list
 )
 
 # 3. Sort chronologically and reset row names
-national_df <- national_df[order(national_df$date), ]
-rownames(national_df) <- NULL
+national_df = national_df[order(national_df$date), ]
+rownames(national_df) = NULL
 ```
 
 ## Creating a list of individual city dataframes
@@ -114,6 +114,9 @@ append_item_to_list = function(current_list, item){
 create_msa_dataframe = function(row){
   df_list = list() # Will contain all dataframes to be outer merged at the end
   
+  #######################################################################################
+  # City-based row constants of interest
+  #######################################################################################
   city = row$city
   state = row$state
   state_full = row$state_full
@@ -131,7 +134,9 @@ create_msa_dataframe = function(row){
   cpi_fred_code = row$consumer_price_index_all_items_fred
   tourism_website = row$tourism_website
   
-  # State level connections
+  #######################################################################################
+  # State level connections (state_mappings)
+  #######################################################################################
   state_mapping_row = state_mappings[state_mappings$state == state, ]
   state_rental_vacancy_rate_fred_code = state_mapping_row$rental_vacancy_rate_fred
   state_home_vacancy_rate_fred_code = state_mapping_row$home_vacancy_rate_fred
@@ -144,50 +149,127 @@ create_msa_dataframe = function(row){
   df_list = append_item_to_list(df_list, state_home_vacancy_rate_df)
   df_list = append_item_to_list(df_list, state_homeownership_rate_df)
   
-  # Airport traffic using airport_code1
-  if (!is.na(airport_code1)){
-    airport_traffic_subset = airport_traffic[airport_traffic$airport_code == airport_code1, c("date", "traffic_type", "traffic_annual_rate")]
-    
-    # Used Gemini Hydrogen 4.0 to pivot airport_traffic_subset wide and make the names "freight_tons", "mail_tons", and "passengers"
-    # 1. Convert traffic_type to lowercase and replace spaces with underscores
-    airport_traffic_subset$traffic_type <- gsub(" ", "_", tolower(airport_traffic_subset$traffic_type))
-    
-    # 2. Pivot from long to wide
-    airport_traffic_wide <- reshape(
-      airport_traffic_subset,
-      idvar = "date",
-      timevar = "traffic_type",
-      direction = "wide"
-    )
-    
-    # 3. Remove the automatic "traffic_annual_rate." prefix from column names
-    names(airport_traffic_wide) <- sub("^traffic_annual_rate\\.", "", names(airport_traffic_wide))
-    rownames(airport_traffic_wide) <- NULL
-    df_list = append_item_to_list(df_list, airport_traffic_wide)
+  #######################################################################################
+  # Airport Traffic
+  #######################################################################################
+  # Used Gemini Hydrogen 4.0 to ensure airport numbers are summed for when there are two airport codes.  
+  # Collect all non-NA airport codes (handles 0, 1, or 2 airports cleanly)
+  valid_airports = unique(na.omit(c(airport_code1, airport_code2)))
+  
+  if (length(valid_airports) > 0) {
+    airport_traffic_subset = airport_traffic[
+      airport_traffic$airport_code %in% valid_airports,
+      c("date", "traffic_type", "traffic_annual_rate")
+    ]
+  
+    if (nrow(airport_traffic_subset) > 0) {
+      # 1. Convert traffic_type to lowercase and replace spaces with underscores
+      airport_traffic_subset$traffic_type = gsub(" ", "_", tolower(airport_traffic_subset$traffic_type))
+  
+      # 2. Sum values across airports for matching date and traffic_type
+      # (Preserves NA instead of returning 0 if all airports are NA on a given date)
+      safe_sum = function(x) if (all(is.na(x))) NA_real_ else sum(x, na.rm = TRUE)
+  
+      airport_traffic_summed = aggregate(
+        traffic_annual_rate ~ date + traffic_type,
+        data = airport_traffic_subset,
+        FUN = safe_sum,
+        na.action = na.pass
+      )
+  
+      # 3. Pivot from long to wide
+      airport_traffic_wide = reshape(
+        airport_traffic_summed,
+        idvar = "date",
+        timevar = "traffic_type",
+        direction = "wide"
+      )
+  
+      # 4. Rename "traffic_annual_rate.<type>" to "<type>_airport_traffic_annual_rate"
+      names(airport_traffic_wide) = sub(
+        "^traffic_annual_rate\\.(.*)$",
+        "\\1_airport_traffic_annual_rate",
+        names(airport_traffic_wide)
+      )
+      rownames(airport_traffic_wide) = NULL
+  
+      df_list = append_item_to_list(df_list, airport_traffic_wide)
+    }
   }
   
-  if (!is.na(airport_code2)){
-    airport_traffic_subset = airport_traffic[airport_traffic$airport_code == airport_code1, c("date", "traffic_type", "traffic_annual_rate")]
-    
-    # Used Gemini Hydrogen 4.0 to pivot airport_traffic_subset wide and make the names "freight_tons", "mail_tons", and "passengers"
-    # 1. Convert traffic_type to lowercase and replace spaces with underscores
-    airport_traffic_subset$traffic_type <- gsub(" ", "_", tolower(airport_traffic_subset$traffic_type))
-    
-    # 2. Pivot from long to wide
-    airport_traffic_wide <- reshape(
-      airport_traffic_subset,
-      idvar = "date",
-      timevar = "traffic_type",
-      direction = "wide"
-    )
-    
-    # 3. Remove the automatic "traffic_annual_rate." prefix from column names
-    names(airport_traffic_wide) <- sub("^traffic_annual_rate\\.", "", names(airport_traffic_wide))
-    rownames(airport_traffic_wide) <- NULL
-    df_list = append_item_to_list(df_list, airport_traffic_wide)
+  #######################################################################################
+  # BPS Housing Permits
+  #######################################################################################
+  # We are primarily interested in the Units for Buildings 1 and 5+, seasonally adjusted if possible but original when necessary
+  # Used Gemini Hydrogen 4.0 to prefer _sa when possible but use the regular as a backup
+  # 1. Filter rows for the MSA (using which() safely ignores NA MSA_CODEs)
+  idx = which(bps_housing_permits$MSA_CODE == qcew_msa_code)
+  bps_sub = bps_housing_permits[idx, , drop = FALSE]
+  
+  # 2. Choose _sa columns if they are not all NA; otherwise fall back to original columns
+  col_1_unit = if (!all(is.na(bps_sub$UNITS_1_UNIT_sa))) "UNITS_1_UNIT_sa" else "UNITS_1_UNIT"
+  col_5_units = if (!all(is.na(bps_sub$UNITS_5_UNITS_sa))) "UNITS_5_UNITS_sa" else "UNITS_5_UNITS"
+  
+  # 3. Subset date and the selected columns
+  bps_housing_permits_subset = bps_sub[, c("date", col_1_unit, col_5_units), drop = FALSE]
+  rownames(bps_housing_permits_subset) = NULL
+  
+  df_list = append_item_to_list(df_list, bps_housing_permits_subset)
+  
+  #######################################################################################
+  # State Electricity Sales
+  #######################################################################################
+  # Used Gemini Hydrogen 4.0 to implement the following logic:
+  # For each sector, prioritize the _sa versions of price, revenue, and sales, otherwise use the default versions.
+  target_sectors <- c("all sectors", "commercial", "industrial", "residential")
+  metrics <- c("price", "revenue", "sales")
+  
+  idx <- which(
+    electricity_sales$state == state &
+    tolower(electricity_sales$sector) %in% target_sectors
+  )
+  electricity_sales_sub <- electricity_sales[idx, , drop = FALSE]
+  
+  sector_dfs <- list()
+  
+  for (sec in target_sectors) {
+    sec_df <- electricity_sales_sub[tolower(electricity_sales_sub$sector) == sec, , drop = FALSE]
+  
+    if (nrow(sec_df) > 0) {
+      # 1. For each metric, pick the _sa column if not all NA; otherwise fall back to non-_sa
+      selected_cols <- vapply(metrics, function(m) {
+        sa_col <- paste0(m, "_sa")
+        if (!all(is.na(sec_df[[sa_col]]))) sa_col else m
+      }, character(1))
+  
+      # 2. Subset to date and the chosen columns
+      out <- sec_df[, c("date", selected_cols), drop = FALSE]
+  
+      # 3. Append "_<sector>" (with spaces replaced by "_") to each variable name
+      sec_suffix <- gsub(" ", "_", sec)
+      names(out)[-1] <- paste0(selected_cols, "_", sec_suffix)
+  
+      sector_dfs[[length(sector_dfs) + 1]] <- out
+    }
   }
   
-  return (airport_traffic_wide)
+  # 4. Outer merge all sector dataframes on "date"
+  if (length(sector_dfs) > 0) {
+    electricity_sales_wide <- Reduce(
+      function(x, y) merge(x, y, by = "date", all = TRUE),
+      sector_dfs
+    )
+    electricity_sales_wide <- electricity_sales_wide[order(electricity_sales_wide$date), ]
+    rownames(electricity_sales_wide) <- NULL
+  }
+  
+  df_list = append_item_to_list(df_list, electricity_sales_wide)
+  
+  #######################################################################################
+  # 
+  #######################################################################################
+  
+  return(electricity_sales_wide)
 }
 
 create_msa_dataframe(test_row)
