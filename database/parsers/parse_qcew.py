@@ -39,6 +39,7 @@ MSA_CODE_COLUMN = "MSA Code"
 # qcew columns
 AREA_CODE_COLUMN = "area_fips"
 INDUSTRY_CODE_COLUMN = "industry_code"
+OWN_TITLE_COLUMN = "own_title"
 YEAR_COLUMN = "year"
 QUARTER_COLUMN = "qtr"
 MONTH1_EMPLOYEE_LEVEL_COLUMN = "month1_emplvl"
@@ -62,6 +63,7 @@ LQ_AVERAGE_WEEKLY_WAGE_COLUMN = "lq_avg_wkly_wage"
 INITIAL_COLUMNS_OF_INTEREST_2025_AND_EARLIER = [
     AREA_CODE_COLUMN,
     INDUSTRY_CODE_COLUMN,
+    OWN_TITLE_COLUMN,
     YEAR_COLUMN,
     QUARTER_COLUMN,
     MONTH1_EMPLOYEE_LEVEL_COLUMN,
@@ -87,6 +89,7 @@ INITIAL_COLUMNS_OF_INTEREST_2025_AND_EARLIER = [
 # aggregate county-level LQ data to MSA-level).
 INITIAL_COLUMNS_OF_INTEREST_2026_AND_LATER = [
     AREA_CODE_COLUMN,
+    OWN_TITLE_COLUMN,
     INDUSTRY_CODE_COLUMN,
     YEAR_COLUMN,
     QUARTER_COLUMN,
@@ -238,9 +241,31 @@ def parse_qcew(qcew_folder: str | Path,
                     list_of_industry_dataframes.append(industry_df_msa)
 
     full_industry_dataframe = pd.concat(list_of_industry_dataframes, ignore_index = True)
+    
+    # Used Gemini Hydrogen 4.0 to remove NAICS DDDD from industry title so they are all of the same format.
+    # Standardize industry_title by removing leading "NAICS", industry code digits/ranges, and extra whitespace
+    full_industry_dataframe[INDUSTRY_TITLE_COLUMN] = (
+        full_industry_dataframe[INDUSTRY_TITLE_COLUMN]
+        .str.replace(r"^(?:NAICS\s+)?[\d-]+\s*", "", regex=True)
+        .str.strip()
+    )
 
-    # It is necessary to subset by MSA, and industry code to seasonally adjust data (was not possible earlier since the data is stored in yearly folders)
-    list_of_seasonally_adjusted_dataframes = []
+    # Used Gemini Hydrogen 4.0 to remove trailing and leading zero values and also linearly interpolate missing values in the middle.
+    def trim_and_interpolate_zeros_na(df: pd.DataFrame, numeric_columns: list[str]) -> pd.DataFrame:
+        df = df.sort_values(DATE_COLUMN).reset_index(drop=True)
+        cols_to_clean = [col for col in numeric_columns if col in df.columns]
+
+        # Replacing 0 with NaN and setting limit_area="inside" keeps leading/trailing zeros as NaN
+        # without dropping rows, while linearly interpolating interior 0/NaN runs of any length.
+        df[cols_to_clean] = (
+            df[cols_to_clean]
+            .astype(float)
+            .replace(0.0, float("nan"))
+            .interpolate(method="linear", limit_area="inside")
+        )
+        return df
+
+    list_of_interpolated_dataframes = []
     unique_msa_industry_code_combinations = full_industry_dataframe[[AREA_CODE_COLUMN, INDUSTRY_CODE_COLUMN]].drop_duplicates().to_numpy().tolist()
     for unique_msa_industry_code in unique_msa_industry_code_combinations:
         msa = unique_msa_industry_code[0]
@@ -248,24 +273,52 @@ def parse_qcew(qcew_folder: str | Path,
 
         msa_industry_code_subset = full_industry_dataframe[(full_industry_dataframe[AREA_CODE_COLUMN] == msa) &
                                                            (full_industry_dataframe[INDUSTRY_CODE_COLUMN] == industry_code)]
-        try:
-            seasonally_adjusted_msa_industry_code_subset = seasonally_adjust_series(df = msa_industry_code_subset,
-                                                                columns_to_seasonally_adjust=[
-                                                                    QUARTERLY_ESTABLISHMENTS_COUNT_COLUMN,
-                                                                    TOTAL_QUARTERLY_WAGES_COLUMN,
-                                                                    TAXABLE_QUARTERLY_WAGES_COLUMN,
-                                                                    QUARTERLY_CONTRIBUTIONS_COLUMN,
-                                                                    AVERAGE_WEEKLY_WAGE_COLUMN
-                                                                ],
-                                                                x13_folder = x13_folder,
-                                                                date_col = DATE_COLUMN)
-            list_of_seasonally_adjusted_dataframes.append(seasonally_adjusted_msa_industry_code_subset)
-        except AttributeError as e:
-            # There was inconsistency between dates/quarters for this MSA and industry code combination.
-            # Skipping over this to continue seasonal adjustment for other series.
-            list_of_seasonally_adjusted_dataframes.append(msa_industry_code_subset)
+        
+        COLUMNS_TO_INTERPOLATE = [
+            QUARTERLY_ESTABLISHMENTS_COUNT_COLUMN,
+            TOTAL_QUARTERLY_WAGES_COLUMN,
+            TAXABLE_QUARTERLY_WAGES_COLUMN,
+            QUARTERLY_CONTRIBUTIONS_COLUMN,
+            AVERAGE_WEEKLY_WAGE_COLUMN,
+        ]
+
+        cleaned_subset = trim_and_interpolate_zeros_na(msa_industry_code_subset, COLUMNS_TO_INTERPOLATE)
+        list_of_interpolated_dataframes.append(cleaned_subset)
+
+    interpolated_industry_dataframe = pd.concat(list_of_interpolated_dataframes, ignore_index=True)
+
+    # NAICS 10 Total All Industries contains more than just Private rows for OWN_TITLE, non-Private rows must be dropped.
+    interpolated_industry_dataframe = interpolated_industry_dataframe[interpolated_industry_dataframe[OWN_TITLE_COLUMN] == "Private"]
+
+    # Seasonally adjusted values weren't reliable, so seasonal adjustment won't be performed.
+
+    # # It is necessary to subset by MSA, and industry code to seasonally adjust data (was not possible earlier since the data is stored in yearly folders)
+    # list_of_seasonally_adjusted_dataframes = []
+    # unique_msa_industry_code_combinations = full_industry_dataframe[[AREA_CODE_COLUMN, INDUSTRY_CODE_COLUMN]].drop_duplicates().to_numpy().tolist()
+    # for unique_msa_industry_code in unique_msa_industry_code_combinations:
+    #     msa = unique_msa_industry_code[0]
+    #     industry_code = unique_msa_industry_code[1]
+
+    #     msa_industry_code_subset = full_industry_dataframe[(full_industry_dataframe[AREA_CODE_COLUMN] == msa) &
+    #                                                        (full_industry_dataframe[INDUSTRY_CODE_COLUMN] == industry_code)]
+    #     try:
+    #         seasonally_adjusted_msa_industry_code_subset = seasonally_adjust_series(df = msa_industry_code_subset,
+    #                                                             columns_to_seasonally_adjust=[
+    #                                                                 QUARTERLY_ESTABLISHMENTS_COUNT_COLUMN,
+    #                                                                 TOTAL_QUARTERLY_WAGES_COLUMN,
+    #                                                                 TAXABLE_QUARTERLY_WAGES_COLUMN,
+    #                                                                 QUARTERLY_CONTRIBUTIONS_COLUMN,
+    #                                                                 AVERAGE_WEEKLY_WAGE_COLUMN
+    #                                                             ],
+    #                                                             x13_folder = x13_folder,
+    #                                                             date_col = DATE_COLUMN)
+    #         list_of_seasonally_adjusted_dataframes.append(seasonally_adjusted_msa_industry_code_subset)
+    #     except AttributeError as e:
+    #         # There was inconsistency between dates/quarters for this MSA and industry code combination.
+    #         # Skipping over this to continue seasonal adjustment for other series.
+    #         list_of_seasonally_adjusted_dataframes.append(msa_industry_code_subset)
         
 
-    final_industry_dataframe = pd.concat(list_of_seasonally_adjusted_dataframes, ignore_index = True)
+    # final_industry_dataframe = pd.concat(list_of_seasonally_adjusted_dataframes, ignore_index = True)
 
-    return final_industry_dataframe
+    return interpolated_industry_dataframe
