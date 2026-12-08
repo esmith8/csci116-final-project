@@ -297,17 +297,20 @@ create_msa_dataframe = function(row){
   #######################################################################################
   # Known Offenses (Total, Violent, and Property Crime)
   #######################################################################################
+  # Miami is the only city which should not use known offense data, as most crime data for Miami was discarded as it was inconsistent.
   city_lower = tolower(city)
   state_lower = tolower(state)
-  known_offenses_subset = known_offenses[(known_offenses$city == city_lower) &
-                                         (known_offenses$state == state_lower), ]
-  total_crime = if (!all(is.na(known_offenses_subset$total_crime_sa))) "total_crime_sa" else "total_crime"
-  total_property_crime = if (!all(is.na(known_offenses_subset$total_property_crime))) "total_property_crime_sa" else "total_property_crime"
-  total_violent_crime = if (!all(is.na(known_offenses_subset$total_violent_crime_sa))) "total_violent_crime_sa" else "total_violent_crime"
-  known_offenses_subset = known_offenses_subset[, c("date", total_crime, total_property_crime, total_violent_crime), drop = FALSE]
-  rownames(known_offenses_subset) = NULL
-  
-  df_list = append_item_to_list(df_list, known_offenses_subset)
+  if (city_lower != "miami"){
+    known_offenses_subset = known_offenses[(known_offenses$city == city_lower) &
+                                           (known_offenses$state == state_lower), ]
+    total_crime = if (!all(is.na(known_offenses_subset$total_crime_sa))) "total_crime_sa" else "total_crime"
+    total_property_crime = if (!all(is.na(known_offenses_subset$total_property_crime))) "total_property_crime_sa" else "total_property_crime"
+    total_violent_crime = if (!all(is.na(known_offenses_subset$total_violent_crime_sa))) "total_violent_crime_sa" else "total_violent_crime"
+    known_offenses_subset = known_offenses_subset[, c("date", total_crime, total_property_crime, total_violent_crime), drop = FALSE]
+    rownames(known_offenses_subset) = NULL
+    
+    df_list = append_item_to_list(df_list, known_offenses_subset)
+  }
   
   #######################################################################################
   # Labor and Unemployment
@@ -362,12 +365,70 @@ create_msa_dataframe = function(row){
   #######################################################################################
   # Personal Consumption Expenditures
   #######################################################################################
-  subset_pce = function(df_list, pce-description){
-    pce_subset = pce[(pce$msa_code == area_fips_code)]
+  subset_pce = function(df_list, pce_description){
+    pce_subset = pce[(pce$state_full == state_full) &
+                     (pce$description == pce_description), c("date", "value")]
+    pce_description_name_clean = gsub(" ", "_", tolower(pce_description))
+    # Removing additional special characters
+    pce_description_name_clean = gsub("[:()]", "", pce_description_name_clean)
+    
+    pce_subset = rename_column(pce_subset, "value", paste0("pce_", pce_description_name_clean))
+    
+    df_list = append_item_to_list(df_list, pce_subset)
+    return(df_list)
   }
   
   pce_descriptions = unique(na.omit(pce$description))
+  for (pce_description in pce_descriptions){
+    df_list = subset_pce(df_list, pce_description)
+  }
   
+  #######################################################################################
+  # QCEW
+  #######################################################################################
+  # Realized that the seasonally adjusted data likely isn't reliable given that there are negative values, so
+  # the raw values will be used instead.
+  subset_qcew = function(df_list, industry_title){
+    qcew_subset = qcew[(qcew$area_fips == qcew_msa_code) &
+                       (qcew$industry_title == industry_title), c("date",
+                                                                  "qtrly_estabs_count",
+                                                                  "avg_wkly_wage")]
+    industry_title_clean = gsub("[^a-z ]", "", tolower(industry_title)) # Used Gemini Hydrogen 4.0 for regex to remove all non-alpha characters
+    industry_title_clean = gsub("  ", " ", industry_title_clean) # Replacing double spaces with one space
+    industry_title_clean = gsub(" ", "_", industry_title_clean)
+    qcew_subset = rename_column(qcew_subset, "qtrly_estabs_count", paste0("qcew_", industry_title_clean, "_qtrly_estabs_count"))
+    qcew_subset = rename_column(qcew_subset, "avg_wkly_wage", paste0("qcew_", industry_title_clean, "_avg_wkly_wage"))
+    df_list = append_item_to_list(df_list, qcew_subset)
+    return(df_list)
+  }
+  
+  industry_titles = unique(na.omit(qcew$industry_title))
+  for (industry_title in industry_titles){
+    df_list = subset_qcew(df_list, industry_title)
+  }
+  
+  #######################################################################################
+  # Regional Price Parities
+  #######################################################################################
+  subset_rpp = function(df_list, rpp_description){
+    rpp_subset = rpp[(rpp$msa_code == area_fips_code) &
+                     (rpp$description == rpp_description), c("date", "value")]
+    rpp_description_clean = gsub("RPPs: ", "rpp_", tolower(rpp_description))
+    rpp_description_clean = gsub(":", "", rpp_description_clean)
+    rpp_description_clean = gsub(" ", "_", rpp_description_clean)
+    rpp_subset = rename_column(rpp_subset, "value", paste0(rpp_description_clean, "_value"))
+    df_list = append_item_to_list(df_list, rpp_subset)
+    return(df_list)
+  }
+  
+  rpp_descriptions = unique(na.omit(rpp$description))
+  for (rpp_description in rpp_descriptions){
+    df_list = subset_rpp(df_list, rpp_description)
+  }
+  
+  #######################################################################################
+  # State GDP
+  #######################################################################################
   
   return(df_list)
 }
