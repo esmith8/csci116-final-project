@@ -99,7 +99,7 @@ def parse_state_taxes(
 
     # Convert year strings to pandas datetime objects and coerce rates to numeric
     long_df["date"] = pd.to_datetime(long_df["year"], format="%Y")
-    long_df["rate"] = pd.to_numeric(long_df["rate"], errors="coerce")
+    long_df["rate"] = (pd.to_numeric(long_df["rate"], errors="coerce") * 100).round(2) # Rates are in decimal form, multiplying by 100 to make it something like 2.8% instead of 0.028
 
     ordered_cols = [*id_cols, "date", "rate"]
     # [EVAN] The original output got close, but included unnecessary rows.
