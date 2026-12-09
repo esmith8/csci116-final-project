@@ -118,20 +118,12 @@ create_msa_dataframe = function(row){
   df_list = list() # Will contain all dataframes to be outer merged at the end
   
   #######################################################################################
-  # Adding national data to list
-  #######################################################################################
-  df_list = append_item_to_list(df_list, national_df)
-  
-  for (component in nahb_national_components){
-    df_list = subset_nahb_national(df_list, component)
-  }
-  
-  #######################################################################################
   # City-based row constants of interest
   #######################################################################################
   city = row$city
   state = row$state
   state_full = row$state_full
+  region_id = row$region_id
   traffic_congestion_urban_area = row$traffic_congestion_urban_area
   national_park1 = row$national_park1
   national_park2 = row$national_park2
@@ -146,6 +138,37 @@ create_msa_dataframe = function(row){
   qcew_msa_code = row$qcew_msa_code
   cpi_fred_code = row$consumer_price_index_all_items_fred
   tourism_website = row$tourism_website
+  
+  #######################################################################################
+  # ZHVI
+  #######################################################################################
+  subset_zhvi = function(df_list, zhvi_type){
+    zhvi_subset = zhvi[(zhvi$region_id == region_id) &
+                       (zhvi$type == zhvi_type), ]
+    price = if (!all(is.na(zhvi_subset$price_sa))) "price_sa" else "price"
+    zhvi_subset = zhvi_subset[, c("date", price), drop = FALSE]
+    rownames(zhvi_subset) = NULL
+    
+    zhvi_type_clean = gsub(" ", "_", tolower(zhvi_type)) # Cleaning logic generated using Gemini Hydrogen 4.0
+    zhvi_type_clean = gsub("/", "_", zhvi_type_clean)
+    zhvi_type_clean = gsub("-", "_", zhvi_type_clean)
+    zhvi_subset = rename_column(zhvi_subset, price, paste0(zhvi_type_clean, "_price"))
+    df_list = append_item_to_list(df_list, zhvi_subset)
+    return(df_list)
+  }
+  zhvi_types = unique(zhvi$type)
+  for (zhvi_type in zhvi_types){
+    df_list = subset_zhvi(df_list, zhvi_type)
+  }
+  
+  #######################################################################################
+  # Adding national data to list
+  #######################################################################################
+  df_list = append_item_to_list(df_list, national_df)
+  
+  for (component in nahb_national_components){
+    df_list = subset_nahb_national(df_list, component)
+  }
   
   #######################################################################################
   # State level connections (state_mappings)
@@ -512,11 +535,12 @@ create_msa_dataframe = function(row){
 for (row_index in 1:nrow(metro_mappings)){
   row = metro_mappings[row_index, ]
   current_city = row$city
+  region_id = row$region_id # Including region_id in table name as it links with ZHVI data.
   current_state = tolower(row$state)
   current_city = gsub("[^a-z ]", "", tolower(current_city)) # Used Gemini Hydrogen 4.0 for regex to remove all non-alpha characters
   current_city = gsub(" ", "_", current_city)
   
-  table_name = paste0(current_city, "_", current_state)
+  table_name = paste0(current_city, "_", current_state, "_", region_id)
   
   city_msa_dataframe = create_msa_dataframe(row)
   # There are rows with values from 2026 Q4 and beyond which should be ignored for now, 
