@@ -4,6 +4,7 @@ library(RSQLite)
 library(dplyr)
 library(tidyr)
 library(glue)
+library(lubridate)
 
 # Used Gemini Hydrogen 4.0 to set the working directory to the location of this file.
 setwd(dirname(this.path::this.dir()))
@@ -440,9 +441,21 @@ create_msa_dataframe = function(row){
   #######################################################################################
   # State GDP
   #######################################################################################
-  state_subset = state_gdp[state_gdp$state_full == state_full, c("date", "value_sa")]
-  state_subset = rename_column(state_subset, "value_sa", "state_gdp_sa")
-  df_list = append_item_to_list(df_list, state_subset)
+  subset_state = function(df_list, state_description){
+    state_subset = state_subset = state_gdp[(state_gdp$state_full == state_full) &
+                                            (state_gdp$description == state_description), c("date", "value_sa")]
+    state_description_clean = gsub("1/", "", state_description)
+    state_description_clean = gsub("[^a-z0-9 ]", "", tolower(state_description_clean)) # Used Gemini Hydrogen 4.0 to remove all non-alpha and non-numeric characters
+    state_description_clean = gsub(" ", "_", state_description_clean)
+    state_subset = rename_column(state_subset, "value_sa", paste0(state_description_clean, "state_gdp_sa"))
+    df_list = append_item_to_list(df_list, state_subset)
+    return(df_list)
+  }
+  
+  state_descriptions = unique(na.omit(state_gdp$description))
+  for (state_description in state_descriptions){
+    df_list = subset_state(df_list, state_description)
+  }
   
   #######################################################################################
   # State Taxes
@@ -506,8 +519,20 @@ for (row_index in 1:nrow(metro_mappings)){
   table_name = paste0(current_city, "_", current_state)
   
   city_msa_dataframe = create_msa_dataframe(row)
+  # There are rows with values from 2026 Q4 and beyond which should be ignored for now, 
+  # as 2026 Q4 data is incomplete (we are still currently living in 2026 Q4).
+  city_msa_dataframe$date = as_date(city_msa_dataframe$date) # lubridate usage courtesy of Gemini Hydrogen 4.0
+  city_msa_dataframe = city_msa_dataframe[city_msa_dataframe$date <= "2026-07-01", ]
+  
+  # Used Gemini Hydrogen 4.0 to remove rows which have an NA value at 2024 Q4. This is because if there isn't any data up to this point,
+  # the variable likely isn't worth considering for prediction.
+  target_rows = which(city_msa_dataframe$date == "2024-10-01")
+  cols_to_keep = colSums(is.na(city_msa_dataframe[target_rows, , drop = FALSE])) == 0
+  city_msa_dataframe = city_msa_dataframe[, cols_to_keep, drop = FALSE]
   
   # Used Gemini Hydrogen 4.0 to find the necessary logic required to save the city dataframe as a database table.
-  # Saving it here is preferable so 
-  dbWriteTable(city_con, name = current_city, value = city_msa_dataframe, overwrite = TRUE)
+  # Saving it here is preferable so the city data doesn't have to be re-integrated with every run (and for dashboarding purposes)
+  # Convert Date to "YYYY-MM-DD" character strings before dbWriteTable()
+  city_msa_dataframe$date = format(city_msa_dataframe$date, "%Y-%m-%d")
+  dbWriteTable(city_con, name = table_name, value = city_msa_dataframe, overwrite = TRUE)
 }
