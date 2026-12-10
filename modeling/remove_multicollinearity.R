@@ -5,83 +5,16 @@
 
 library(caret)
 library(car)
-
-# Used Gemini Hydrogen 4.0 to generate remove_high_vif, which iteratively removes
-# variables causing high VIF values one-by-one.
-remove_high_vif = function(full_lm, vif_threshold = 5, verbose = TRUE) {
-  model_data = model.frame(full_lm)
-  response_var = names(model_data)[1]
-  predictors = attr(terms(full_lm), "term.labels")
-  dropped_vars = character(0)
-  current_lm = full_lm
-  
-  while (length(predictors) >= 2) {
-    # Used Gemini Hydrogen 4.0 to print out which coefficients are causing issues.
-    # Inspect coefficients before car::vif() runs
-    coefs = coef(current_lm)
-    if (any(is.na(coefs))) {
-      cat("\n--- All Model Coefficients ---\n")
-      print(coefs)
-      
-      cat("\n--- Aliased (NA) Coefficients ---\n")
-      print(names(coefs)[is.na(coefs)])
-      
-      cat("\n--- Exact Linear Dependencies (alias) ---\n")
-      print(alias(current_lm)$Complete)
-      
-      cat(sprintf(
-        "\nComplete rows used by lm(): %d | Predictors + intercept: %d\n",
-        nrow(model_data), length(coefs)
-      ))
-      
-      stop("Aliased coefficients detected (see printed output above).")
-    }
-    
-    vif_output = car::vif(current_lm)
-    
-    # car::vif() returns a named vector when all predictors are numeric,
-    # or a 3-column matrix when factor/multi-df predictors are included
-    vif_values = if (is.matrix(vif_output)) {
-      vif_output[, "GVIF"]
-    } else {
-      vif_output
-    }
-    
-    max_vif = max(vif_values, na.rm = TRUE)
-    if (max_vif < vif_threshold) {
-      break
-    }
-    
-    # Drop only the single predictor with the highest VIF before recalculating
-    worst_var = names(which.max(vif_values))
-    if (verbose) {
-      message(sprintf("Dropping '%s' (VIF = %.2f)", worst_var, max_vif))
-    }
-    
-    dropped_vars = c(dropped_vars, worst_var)
-    predictors = setdiff(predictors, worst_var)
-    
-    updated_formula = as.formula(
-      paste0("`", response_var, "` ~ ", paste0("`", predictors, "`", collapse = " + "))
-    )
-    current_lm = lm(updated_formula, data = model_data)
-  }
-  
-  return(
-    list(
-      model = current_lm,
-      data = model_data[, c(response_var, predictors), drop = FALSE],
-      dropped_variables = dropped_vars
-    )
-  )
-}
+library(glmnet)
+library(olsrr)
 
 remove_multicollinearity = function(df,
                                     dependent_variable,
                                     correlation_threshold = 0.9,
                                     vif_threshold = 5,
                                     columns_to_ignore = c(), 
-                                    verbose = FALSE){
+                                    verbose = FALSE,
+                                    model_selection = "none"){
   #######################################################################################
   # Creating correlation table showing all 0.9 or greater correlations
   #######################################################################################
@@ -112,22 +45,36 @@ remove_multicollinearity = function(df,
   
   df_reduced = df_numeric[, !names(df_numeric) %in% cols_to_drop]
   
-  #######################################################################################
-  # Using VIF to remove variables which cause a multicollinearity problem
-  #######################################################################################
-  # Used Gemini Hydrogen 4.0 to add the dependent variable back into the modeling dataframe
-  df_model = df_reduced
-  df_model[[dependent_variable]] = df[[dependent_variable]]
+  if (model_selection == "none"){
+    final_df = df[, unique(c("date", dependent_variable, names(df_reduced))), drop = FALSE]
+  }
+  # Section written using Gemini Hydrogen 4.0
+  if (model_selection == "elastic"){
+    #######################################################################################
+    # Using Elastic Net to select the "best" initial set of variables
+    #######################################################################################
+    # Evaluating VIF wasn't working because there were more predictors than complete quarters,
+    # so I am using Elastic Net as a proxy to function as my initial variable selection.
+    # Prepare complete-case predictor matrix X and response vector y
+    X_raw <- as.matrix(df_reduced[, !names(df_reduced) %in% dependent_variable, drop = FALSE])
+    y_raw <- df[[dependent_variable]]
+    
+    # Keep only complete rows across both X and y for cv.glmnet()
+    valid_rows <- complete.cases(X_raw, y_raw)
+    X <- X_raw[valid_rows, , drop = FALSE]
+    y <- y_raw[valid_rows]
+    
+    set.seed(123)
+    # Use alpha = 1 for pure Lasso, or e.g. alpha = 0.8 for sparse Elastic Net
+    cv_fit <- cv.glmnet(X, y, alpha = 0.7, standardize = TRUE)
+    
+    # Extract non-zero coefficients (use s = "lambda.1se" for an even stricter, sparser subset)
+    coefs <- coef(cv_fit, s = "lambda.min")
+    selected_vars <- rownames(coefs)[as.numeric(coefs) != 0]
+    selected_vars <- setdiff(selected_vars, "(Intercept)")
+    
+    final_df = df[, unique(c("date", dependent_variable, selected_vars)), drop = FALSE]
+  } 
   
-  # Used Gemini Hydrogen 4.0 to dynamically construct the formula from the string name (backticks handle spaces/symbols)
-  lm_formula = as.formula(paste0("`", dependent_variable, "` ~ ."))
-  
-  # Creating basic linear model containing all remaining variables.
-  full_lm = lm(lm_formula, data=df_model)
-  
-  vif_result = remove_high_vif(full_lm, 
-                               vif_threshold = vif_threshold,
-                               verbose = verbose)
-  
-  return(vif_result$data)
+  return(final_df)
 }
