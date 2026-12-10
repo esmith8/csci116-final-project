@@ -1,3 +1,9 @@
+#######################################################################################
+# The purpose of this file is to integrate the information from all of the housing
+# data tables on a per-city basis and store the integrated data in a separate database.
+# These tables are used for modeling/forecasting purposes.
+#######################################################################################
+
 library(RcppTOML)
 library(DBI)
 library(RSQLite)
@@ -486,15 +492,24 @@ create_msa_dataframe = function(row){
   subset_taxes = function(df_list, rate_type){
     taxes_subset = state_taxes[(state_taxes$state_full == state_full) &
                                  (state_taxes$rate_type == rate_type), c("date", "rate")]
-    rate_type_clean = paste0("taxes_", tolower(rate_type))
+    rate_type_clean = paste0("state taxes ", tolower(rate_type))
+    rate_type_clean = gsub("[^a-z0-9 ]", "", rate_type_clean)
+    rate_type_clean = gsub(" ", "_", rate_type_clean)
     taxes_subset = rename_column(taxes_subset, "rate", rate_type_clean)
     df_list = append_item_to_list(df_list, taxes_subset)
     return(df_list)
   }
   
   rate_types = unique(na.omit(state_taxes$rate_type))
+  # Ignoring these rate types due to multicollinearity issues with VIF
+  rate_types_to_skip = c(
+    "Top State PIT Rate, Adjusted for Deduction for Federal Tax Paid",
+    "Top State CIT Rate, Adjusted for Deduction for Federal Tax Paid"
+  )
   for (rate_type in rate_types){
-    df_list = subset_taxes(df_list, rate_type)
+    if (!(rate_type %in% rate_types_to_skip)){
+      df_list = subset_taxes(df_list, rate_type)
+    }
   }
   
   #######################################################################################
