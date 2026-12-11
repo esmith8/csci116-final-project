@@ -24,6 +24,17 @@ remove_multicollinearity = function(df,
   # [EVAN] Removing dependent variable columns from consideration, it is assumed 
   # the dependent variable is included in columns_to_ignore.
   df_numeric = df_numeric[, !(names(df_numeric) %in% unique(c(dependent_variable, columns_to_ignore)))]
+  
+  # Used Gemini Hydrogen 4.0 to find columns with zero standard deviation, as they caused issues and shouldn't be
+  # used given that they contained the same value throughout the entirety of the complete dataset.
+  df_complete <- df_numeric[complete.cases(df_numeric), , drop = FALSE]
+  
+  zero_sd_cols <- names(df_complete)[sapply(df_complete, function(x) length(unique(x)) <= 1)]
+  cat("Columns with zero standard deviation in complete rows:\n")
+  print(zero_sd_cols)
+  
+  df_numeric = df_numeric[, !(names(df_numeric) %in% unique(zero_sd_cols))]
+  
   cor_matrix = cor(df_numeric, use="complete.obs")
   # Convert matrix to a 3-column data frame
   cor_long <- as.data.frame(as.table(cor_matrix))
