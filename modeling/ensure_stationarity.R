@@ -86,7 +86,8 @@ check_stationarity = function(variable_xts){
 
 ensure_stationarity = function(df, 
                                dependent_variable,
-                               columns_to_ignore = c()){
+                               columns_to_ignore = c(),
+                               growth_rate_columns = c()){
   updated_dependent_variable = dependent_variable
   
   #######################################################################################
@@ -143,20 +144,29 @@ ensure_stationarity = function(df,
     
     if (!is_stationary) {
       # [EVAN] Evaluating based on df_subset, as that is the set of values we care about.
-      # Forced to first difference or contains zero/negative values: convert to first difference
-      new_col_name = paste0(col, "_first_difference")
-      transformed_vals = if (has_plus_one) {
-        diff(df_subset_plus_one[[col]])
+      use_growth_rate = col %in% unique(c(growth_rate_columns))
+      if (use_growth_rate) {
+        new_col_name = paste0(col, "_growth_rate")
+        transformed_vals = if (has_plus_one) {
+          diff(log(df_subset_plus_one[[col]]))
+        } else {
+          c(NA, diff(log(df_subset[[col]])))
+        }
       } else {
-        c(NA, diff(df_subset[[col]]))
-      }
-      
+        # Forced to first difference or contains zero/negative values: convert to first difference
+        new_col_name = paste0(col, "_first_difference")
+        transformed_vals = if (has_plus_one) {
+          diff(df_subset_plus_one[[col]])
+        } else {
+          c(NA, diff(df_subset[[col]]))
+        }
+      }  
       # Update df_subset and write the differenced values back to df
       df_subset[[col]] = transformed_vals
       df[[col]] = NA_real_
       df[subset_rows, col] = df_subset[[col]]
       names(df)[names(df) == col] = new_col_name
-      
+        
       # Track the new name if the dependent variable was transformed
       if (col == dependent_variable) {
         updated_dependent_variable = new_col_name
