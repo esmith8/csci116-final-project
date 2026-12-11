@@ -6,437 +6,457 @@ output: html_document
 ---
 
 ```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
 library(RcppTOML)
 library(DBI)
 library(RSQLite)
 library(dplyr)
 library(tidyr)
 library(glue)
+library(lubridate)
+library(caret)
+library(car)
+library(tseries)
+library(xts)
+library(fredr) 
+library(quantmod)
+library(ggplot2)
+library(urca)
+library(olsrr)
+library(zoo)
+library(dynlm)
+library(dplyr)
+library(patchwork)
+library(readxl)
+library(lubridate)
+library(fpp2)
+library(vars)
+library(lmtest)
+# Used Gemini hydrogen 4.0 to load all functions from other .R scripts
+source("ensure_stationarity.R")
+source("remove_multicollinearity.R")
 ```
 
 
 # Loading Tables From Database
+
 ```{r}
 # Setting working directory one level above, which is where config_template.toml is
 setwd("..")
 # Used Gemini Hydrogen 4.0 for TOML reading and database connection logic
 config = parseTOML("config_template.toml")
 database_path = config$DATABASE$database_path
+city_database_path = config$DATABASE$city_database_path
 
 # Establishing SQLite database connection
 con = dbConnect(RSQLite::SQLite(), dbname = database_path)
+city_con = dbConnect(RSQLite::SQLite(), dbname = city_database_path)
 
 # Ensures that the connection closes automatically
 on.exit(dbDisconnect(con), add = TRUE)
+on.exit(dbDisconnect(city_con), add = TRUE)
 
 # Reading all tables into a named list of dataframes
 tables = dbListTables(con)
-all_tables = setNames(
+housing_tables = setNames(
   lapply(tables, function(tbl) dbReadTable(con, tbl)),
+  tables
+)
+
+tables = dbListTables(city_con)
+city_tables = setNames(
+  lapply(tables, function(tbl) dbReadTable(city_con, tbl)),
          tables
 )
-
-metro_mappings = all_tables[["metro_mappings"]]
-airport_traffic = all_tables[["airport_traffic"]]
-bps_housing_permits = all_tables[["bps_housing_permits"]]
-census_region_mappings = all_tables[["census_region_mappings"]]
-electricity_sales = all_tables[["electricity_sales"]]
-enrollment = all_tables[["enrollment"]]
-fred_data = all_tables[["fred_data"]]
-fred_info = all_tables[["fred_info"]]
-google_trends = all_tables[["google_trends"]]
-irpd = all_tables[["irpd"]]
-known_offenses = all_tables[["known_offenses"]]
-labor_unemployment = all_tables[["labor_unemployment"]]
-nahb_national = all_tables[["nahb_national"]]
-nahb_regional = all_tables[["nahb_regional"]]
-national_mappings = all_tables[["national_mappings"]]
-national_park_visits = all_tables[["national_park_visits"]]
-natural_gas_consumption = all_tables[["natural_gas_consumption"]]
-pce = all_tables[["pce"]]
-qcew = all_tables[["qcew"]]
-rpp = all_tables[["rpp"]]
-state_gdp = all_tables[["state_gdp"]]
-state_mappings = all_tables[["state_mappings"]]
-state_taxes = all_tables[["state_taxes"]]
-traffic_congestion = all_tables[["traffic_congestion"]]
-zhvi = all_tables[["zhvi"]]
-head(metro_mappings, 3)
-tail(metro_mappings, 3)
 ```
 
-## Creating wide fred dataframe for easier data connection using 
+# Defining train/test split function
+
 ```{r}
-# Found unique function through Gemini Hydrogen 4.0
-national_fred_codes = unique(national_mappings$fred_code)
-
-# Used Bing AI Overview to create a column renaming function
-rename_column = function(df, old_column_name, new_column_name){
-  names(df)[names(df) == old_column_name] = new_column_name
-  return(df)
+# Used Gemini Hydrogen 4.0 to get a train/test split, where the test data is comprised of the 4 most recent rows and the remainder is train data.
+get_train_test_split = function(df, n = 4) {
+  dates = if (inherits(df$date, c("Date", "POSIXt"))) df$date else as.Date(df$date)
+  
+  # Get the n most recent distinct dates (excluding NAs)
+  recent_dates = head(sort(unique(dates), decreasing = TRUE), n)
+  
+  # Logical mask so NA dates go cleanly into `other` rather than being dropped
+  is_recent = !is.na(dates) & (dates %in% recent_dates)
+  
+  train_test_split = list(
+    test = df[is_recent, , drop = FALSE],
+    train  = df[!is_recent, , drop = FALSE]
+  )
+  
+  return(train_test_split)
 }
+```
 
-get_fred_series = function(series_code){
-  # Used Gemini Hydrogen 4.0 to figure out the correct way to subset fred_data to only keep the columns of interest
-  out = fred_data[fred_data$series_code == series_code, c("date", "value"), drop = FALSE]
-  out = rename_column(out, "value", series_code)
-  return(out)
-}
+# Defining useful constants
 
-# Used Gemini Hydrogen 4.0 to outer merge all national FRED series into one dataframe
-# 1. Create a list of individual series data frames
-national_series_list = lapply(national_fred_codes, get_fred_series)
-
-# 2. Outer merge all data frames on "date"
-national_df = Reduce(
-  function(x, y) merge(x, y, by = "date", all = TRUE),
-  national_series_list
+```{r}
+dependent_variable_columns = c(
+  "condo_co_op_home_price",
+  "single_family_home_price",
+  "single_family_rental_price",
+  "multifamily_rental_price"
 )
 
-# 3. Sort chronologically and reset row names
-national_df = national_df[order(national_df$date), ]
-rownames(national_df) = NULL
+columns_to_ignore = unique(c("date", dependent_variable_columns))
+
+stationarity_columns_to_ignore = c(
+  "state_taxes_top_state_pit_rate",
+  "state_taxes_top_state_pit_rate_adjusted_for_deduction_for_federal_tax_paid",
+  "state_taxes_top_state_cit_rate",
+  "state_taxes_top_state_cit_rate_adjusted_for_deduction_for_federal_tax_paid",
+  "state_taxes_state_gst_rate"
+)
+
+growth_rate_columns = c(
+  "GDPC1"
+)
 ```
 
-## Creating a list of individual city dataframes
-```{r}
-# Defining logic to create an individual MSA-level dataframe.
-test_row = metro_mappings[10, ]
-test_row
-```
+# Defining useful functions
 
 ```{r}
-# Used Gemini Hydrogen 4.0 to get logic for appending an item to the end of a list, made it a function for reusability.
-append_item_to_list = function(current_list, item){
-  current_list[[length(current_list) + 1]] = item
-  return (current_list)
+# Used Gemini Hydrogen 4.0 to generate a function which will shift all rows back (except for the dependent variable) by a specified number of quarters. In this case, I am shifting back by 4 quarters to generate predictions for the year 2027 using existing data.
+lag_feature_columns = function(df, dependent_variable, n = 4) {
+  feature_cols = setdiff(names(df), c("date", dependent_variable))
+  if (n < 0 || n != as.integer(n)) {
+    stop("n must be a non-negative integer.")
+  }
+  if (n == 0) {
+    return(df)
+  }
+  
+  missing_cols = setdiff(feature_cols, names(df))
+  if (length(missing_cols) > 0) {
+    stop(paste("Columns not found in dataframe:", paste(missing_cols, collapse = ", ")))
+  }
+  
+  n_rows = nrow(df)
+  
+  for (col_name in feature_cols) {
+    vec = df[[col_name]]
+    
+    if (n >= n_rows) {
+      df[[col_name]] = vec[rep(NA_integer_, n_rows)]
+    } else {
+      # Shift values down by n rows (lagging them back n periods in time),
+      # padding the earliest n rows with NA
+      df[[col_name]] = vec[c(rep(NA_integer_, n), seq_len(n_rows - n))]
+    }
+    
+    # Increment existing _lagX by n, or add _lag<n> if unlagged
+    if (grepl("_lag[0-9]+", col_name)) {
+      current_lag = as.integer(sub(".*_lag([0-9]+).*", "\\1", col_name))
+      new_lag = current_lag + n
+      new_col_name = sub("_lag[0-9]+", paste0("_lag", new_lag), col_name)
+    } else if (grepl("_(first_difference|growth_rate)$", col_name)) {
+      new_col_name = sub("_(first_difference|growth_rate)$", paste0("_lag", n, "_\\1"), col_name)
+    } else {
+      new_col_name = paste0(col_name, "_lag", n)
+    }
+    
+    names(df)[names(df) == col_name] = new_col_name
+  }
+  
+  return(df)
 }
+```
 
-create_msa_dataframe = function(row){
-  df_list = list() # Will contain all dataframes to be outer merged at the end
-  
-  #######################################################################################
-  # City-based row constants of interest
-  #######################################################################################
-  city = row$city
-  state = row$state
-  state_full = row$state_full
-  national_park1 = row$national_park1
-  national_park2 = row$national_park2
-  national_park3 = row$national_park3
-  national_park4 = row$national_park4
-  private_housing_units_permit_code_sa_fred = row$private_housing_units_permit_code_sa_fred
-  college = row$college1
-  airport_code1 = row$airport_code1
-  airport_code2 = row$airport_code2
-  population_fred_code = row$population_fred
-  area_fips_code = row$area_fips_code
-  qcew_msa_code = row$qcew_msa_code
-  cpi_fred_code = row$consumer_price_index_all_items_fred
-  tourism_website = row$tourism_website
-  
-  #######################################################################################
-  # State level connections (state_mappings)
-  #######################################################################################
-  state_mapping_row = state_mappings[state_mappings$state == state, ]
-  state_rental_vacancy_rate_fred_code = state_mapping_row$rental_vacancy_rate_fred
-  state_home_vacancy_rate_fred_code = state_mapping_row$home_vacancy_rate_fred
-  state_homeownership_rate_fred_code = state_mapping_row$homeownership_rate_fred
-  # State-level dataframes
-  state_rental_vacancy_rate_df = get_fred_series(state_rental_vacancy_rate_fred_code)
-  state_home_vacancy_rate_df = get_fred_series(state_home_vacancy_rate_fred_code)
-  state_homeownership_rate_df = get_fred_series(state_homeownership_rate_fred_code)
-  df_list = append_item_to_list(df_list, state_rental_vacancy_rate_df)
-  df_list = append_item_to_list(df_list, state_home_vacancy_rate_df)
-  df_list = append_item_to_list(df_list, state_homeownership_rate_df)
-  
-  #######################################################################################
-  # Airport Traffic
-  #######################################################################################
-  # Used Gemini Hydrogen 4.0 to ensure airport numbers are summed for when there are two airport codes.  
-  # Collect all non-NA airport codes (handles 0, 1, or 2 airports cleanly)
-  valid_airports = unique(na.omit(c(airport_code1, airport_code2)))
-  
-  if (length(valid_airports) > 0) {
-    airport_traffic_subset = airport_traffic[
-      airport_traffic$airport_code %in% valid_airports,
-      c("date", "traffic_type", "traffic_annual_rate")
-    ]
-  
-    if (nrow(airport_traffic_subset) > 0) {
-      # 1. Convert traffic_type to lowercase and replace spaces with underscores
-      airport_traffic_subset$traffic_type = gsub(" ", "_", tolower(airport_traffic_subset$traffic_type))
-  
-      # 2. Sum values across airports for matching date and traffic_type
-      # (Preserves NA instead of returning 0 if all airports are NA on a given date)
-      safe_sum = function(x) if (all(is.na(x))) NA_real_ else sum(x, na.rm = TRUE)
-  
-      airport_traffic_summed = aggregate(
-        traffic_annual_rate ~ date + traffic_type,
-        data = airport_traffic_subset,
-        FUN = safe_sum,
-        na.action = na.pass
-      )
-  
-      # 3. Pivot from long to wide
-      airport_traffic_wide = reshape(
-        airport_traffic_summed,
-        idvar = "date",
-        timevar = "traffic_type",
-        direction = "wide"
-      )
-  
-      # 4. Rename "traffic_annual_rate.<type>" to "<type>_airport_traffic_annual_rate"
-      names(airport_traffic_wide) = sub(
-        "^traffic_annual_rate\\.(.*)$",
-        "\\1_airport_traffic_annual_rate",
-        names(airport_traffic_wide)
-      )
-      rownames(airport_traffic_wide) = NULL
-  
-      df_list = append_item_to_list(df_list, airport_traffic_wide)
-    }
-  }
-  
-  #######################################################################################
-  # BPS Housing Permits
-  #######################################################################################
-  # We are primarily interested in the Units for Buildings 1 and 5+, seasonally adjusted if possible but original when necessary
-  # Used Gemini Hydrogen 4.0 to prefer _sa when possible but use the regular as a backup
-  # 1. Filter rows for the MSA (using which() safely ignores NA MSA_CODEs)
-  idx = which(bps_housing_permits$MSA_CODE == qcew_msa_code)
-  bps_sub = bps_housing_permits[idx, , drop = FALSE]
-  
-  # 2. Choose _sa columns if they are not all NA; otherwise fall back to original columns
-  col_1_unit = if (!all(is.na(bps_sub$UNITS_1_UNIT_sa))) "UNITS_1_UNIT_sa" else "UNITS_1_UNIT"
-  col_5_units = if (!all(is.na(bps_sub$UNITS_5_UNITS_sa))) "UNITS_5_UNITS_sa" else "UNITS_5_UNITS"
-  
-  # 3. Subset date and the selected columns
-  bps_housing_permits_subset = bps_sub[, c("date", col_1_unit, col_5_units), drop = FALSE]
-  rownames(bps_housing_permits_subset) = NULL
-  
-  df_list = append_item_to_list(df_list, bps_housing_permits_subset)
-  
-  #######################################################################################
-  # State Electricity Sales
-  #######################################################################################
-  # Used Gemini Hydrogen 4.0 to implement the following logic:
-  # For each sector, prioritize the _sa versions of price, revenue, and sales, otherwise use the default versions.
-  target_sectors <- c("all sectors", "commercial", "industrial", "residential")
-  metrics <- c("price", "revenue", "sales")
-  
-  idx <- which(
-    electricity_sales$state == state &
-    tolower(electricity_sales$sector) %in% target_sectors
-  )
-  electricity_sales_sub <- electricity_sales[idx, , drop = FALSE]
-  
-  sector_dfs <- list()
-  
-  for (sec in target_sectors) {
-    sec_df <- electricity_sales_sub[tolower(electricity_sales_sub$sector) == sec, , drop = FALSE]
-  
-    if (nrow(sec_df) > 0) {
-      # 1. For each metric, pick the _sa column if not all NA; otherwise fall back to non-_sa
-      selected_cols <- vapply(metrics, function(m) {
-        sa_col <- paste0(m, "_sa")
-        if (!all(is.na(sec_df[[sa_col]]))) sa_col else m
-      }, character(1))
-  
-      # 2. Subset to date and the chosen columns
-      out <- sec_df[, c("date", selected_cols), drop = FALSE]
-  
-      # 3. Append "_<sector>" (with spaces replaced by "_") to each variable name
-      sec_suffix <- gsub(" ", "_", sec)
-      names(out)[-1] <- paste0(selected_cols, "_", sec_suffix)
-  
-      sector_dfs[[length(sector_dfs) + 1]] <- out
-    }
-  }
-  
-  # 4. Outer merge all sector dataframes on "date"
-  if (length(sector_dfs) > 0) {
-    electricity_sales_wide <- Reduce(
-      function(x, y) merge(x, y, by = "date", all = TRUE),
-      sector_dfs
+```{r}
+# RMSE, MAE, and MSLE are my primary model performance metrics
+rmse = function(predicted_values, actual_values){
+  rmse_value = sqrt(
+    mean(
+      (predicted_values - actual_values)^2
     )
-    electricity_sales_wide <- electricity_sales_wide[order(electricity_sales_wide$date), ]
-    rownames(electricity_sales_wide) <- NULL
-  }
-  
-  df_list = append_item_to_list(df_list, electricity_sales_wide)
-  
-  #######################################################################################
-  # Enrollment
-  #######################################################################################
-  if (!is.na(college)){
-    enrollment_subset = enrollment[enrollment$institution == college, c("date", "enrollment")]
-    df_list = append_item_to_list(df_list, enrollment_subset)
-  }
-  
-  #######################################################################################
-  # Google Trends
-  #######################################################################################
-  google_trends_subset = google_trends[(google_trends$city == city) & 
-                                       (google_trends$state == state), ]
-  relative_interest = if (!all(is.na(google_trends_subset$relative_interest_sa))) "relative_interest_sa" else "relative_interest"
-  
-  google_trends_subset = google_trends_subset[, c("date", relative_interest), drop = FALSE]
-  rownames(google_trends_subset) = NULL
-  
-  df_list = append_item_to_list(df_list, google_trends_subset)
-  
-  #######################################################################################
-  # IRPD (Implicit Regional Price Deflator)
-  #######################################################################################
-  irpd_subset = irpd[irpd$msa_code == area_fips_code, c("date", "value")]
-  irpd_subset = rename_column(irpd_subset, "value", "irpd")
-  
-  df_list = append_item_to_list(df_list, irpd_subset)
-  
-  #######################################################################################
-  # Known Offenses (Total, Violent, and Property Crime)
-  #######################################################################################
-  # Miami is the only city which should not use known offense data, as most crime data for Miami was discarded as it was inconsistent.
-  city_lower = tolower(city)
-  state_lower = tolower(state)
-  if (city_lower != "miami"){
-    known_offenses_subset = known_offenses[(known_offenses$city == city_lower) &
-                                           (known_offenses$state == state_lower), ]
-    total_crime = if (!all(is.na(known_offenses_subset$total_crime_sa))) "total_crime_sa" else "total_crime"
-    total_property_crime = if (!all(is.na(known_offenses_subset$total_property_crime))) "total_property_crime_sa" else "total_property_crime"
-    total_violent_crime = if (!all(is.na(known_offenses_subset$total_violent_crime_sa))) "total_violent_crime_sa" else "total_violent_crime"
-    known_offenses_subset = known_offenses_subset[, c("date", total_crime, total_property_crime, total_violent_crime), drop = FALSE]
-    rownames(known_offenses_subset) = NULL
-    
-    df_list = append_item_to_list(df_list, known_offenses_subset)
-  }
-  
-  #######################################################################################
-  # Labor and Unemployment
-  #######################################################################################
-  # Unemployment rate is the only variable of interest here
-  unemployment_rate = labor_unemployment[labor_unemployment$area_fips_code == area_fips_code, c("date", "unemployment_rate_avg")]
-  df_list = append_item_to_list(df_list, unemployment_rate)
-  
-  #######################################################################################
-  # NAHB HMI Regional
-  #######################################################################################
-  census_region = state_mapping_row$census_region
-  regional_hmi = nahb_regional[nahb_regional$region == census_region, c("date", "hmi")]
-  df_list = append_item_to_list(df_list, regional_hmi)
-  
-  #######################################################################################
-  # National Park Visits
-  #######################################################################################
-  subset_national_park = function(df_list, national_park_name){
-    national_park_visits_subset = national_park_visits[national_park_visits$park_name == national_park_name, c("date",
-                                                                                                               "total_visits_sa")]
-    national_park_name_clean = gsub(" ", "_", tolower(national_park_name)) # Cleaning logic generated using Gemini Hydrogen 4.0
-    national_park_visits_subset = rename_column(national_park_visits_subset, "total_visits_sa", paste0(national_park_name_clean, "_total_visits_sa"))
-    df_list = append_item_to_list(df_list, national_park_visits_subset)
-    return(df_list)
-  }
-  valid_parks = unique(na.omit(c(national_park1, national_park2, national_park3, national_park4)))
-  for (national_park_name in valid_parks){
-    df_list = subset_national_park(df_list, national_park_name)
-  }
-  
-  #######################################################################################
-  # Natural Gas Consumption
-  #######################################################################################
-  subset_natural_gas = function(df_list, process_name){
-    natural_gas_subset = natural_gas_consumption[(natural_gas_consumption$process_name == process_name) &
-                                                 (natural_gas_consumption$state == state), ]
-    value = if (!all(is.na(natural_gas_subset$value_sa))) "value_sa" else "value"
-    natural_gas_subset = natural_gas_subset[, c("date", value), drop = FALSE]
-    rownames(natural_gas_subset) = NULL
-    
-    process_name_clean = gsub(" ", "_", tolower(process_name)) # Cleaning logic generated using Gemini Hydrogen 4.0
-    natural_gas_subset = rename_column(natural_gas_subset, value, paste0(process_name_clean, "_", value))
-    df_list = append_item_to_list(df_list, natural_gas_subset)
-    return(df_list)
-  }
-  natural_gas_process_name = c("Commercial Consumption", "Industrial Consumption", "Residential Consumption")
-  for (process_name in natural_gas_process_name){
-    df_list = subset_natural_gas(df_list, process_name)
-  }
-  
-  #######################################################################################
-  # Personal Consumption Expenditures
-  #######################################################################################
-  subset_pce = function(df_list, pce_description){
-    pce_subset = pce[(pce$state_full == state_full) &
-                     (pce$description == pce_description), c("date", "value")]
-    pce_description_name_clean = gsub(" ", "_", tolower(pce_description))
-    # Removing additional special characters
-    pce_description_name_clean = gsub("[:()]", "", pce_description_name_clean)
-    
-    pce_subset = rename_column(pce_subset, "value", paste0("pce_", pce_description_name_clean))
-    
-    df_list = append_item_to_list(df_list, pce_subset)
-    return(df_list)
-  }
-  
-  pce_descriptions = unique(na.omit(pce$description))
-  for (pce_description in pce_descriptions){
-    df_list = subset_pce(df_list, pce_description)
-  }
-  
-  #######################################################################################
-  # QCEW
-  #######################################################################################
-  # Realized that the seasonally adjusted data likely isn't reliable given that there are negative values, so
-  # the raw values will be used instead.
-  subset_qcew = function(df_list, industry_title){
-    qcew_subset = qcew[(qcew$area_fips == qcew_msa_code) &
-                       (qcew$industry_title == industry_title), c("date",
-                                                                  "qtrly_estabs_count",
-                                                                  "avg_wkly_wage")]
-    industry_title_clean = gsub("[^a-z ]", "", tolower(industry_title)) # Used Gemini Hydrogen 4.0 for regex to remove all non-alpha characters
-    industry_title_clean = gsub("  ", " ", industry_title_clean) # Replacing double spaces with one space
-    industry_title_clean = gsub(" ", "_", industry_title_clean)
-    qcew_subset = rename_column(qcew_subset, "qtrly_estabs_count", paste0("qcew_", industry_title_clean, "_qtrly_estabs_count"))
-    qcew_subset = rename_column(qcew_subset, "avg_wkly_wage", paste0("qcew_", industry_title_clean, "_avg_wkly_wage"))
-    df_list = append_item_to_list(df_list, qcew_subset)
-    return(df_list)
-  }
-  
-  industry_titles = unique(na.omit(qcew$industry_title))
-  for (industry_title in industry_titles){
-    df_list = subset_qcew(df_list, industry_title)
-  }
-  
-  #######################################################################################
-  # Regional Price Parities
-  #######################################################################################
-  subset_rpp = function(df_list, rpp_description){
-    rpp_subset = rpp[(rpp$msa_code == area_fips_code) &
-                     (rpp$description == rpp_description), c("date", "value")]
-    rpp_description_clean = gsub("RPPs: ", "rpp_", tolower(rpp_description))
-    rpp_description_clean = gsub(":", "", rpp_description_clean)
-    rpp_description_clean = gsub(" ", "_", rpp_description_clean)
-    rpp_subset = rename_column(rpp_subset, "value", paste0(rpp_description_clean, "_value"))
-    df_list = append_item_to_list(df_list, rpp_subset)
-    return(df_list)
-  }
-  
-  rpp_descriptions = unique(na.omit(rpp$description))
-  for (rpp_description in rpp_descriptions){
-    df_list = subset_rpp(df_list, rpp_description)
-  }
-  
-  #######################################################################################
-  # State GDP
-  #######################################################################################
-  
-  return(df_list)
+  )
+  return(rmse_value)
 }
 
-create_msa_dataframe(test_row)
+mae = function(predicted_values, actual_values){
+  mae_value = mean(
+    abs(
+      predicted_values - actual_values
+    )
+  )
+  return(mae_value)
+}
+
+msle = function(predicted_values, actual_values){
+  msle_value = mean(
+    (log(predicted_values) - log(actual_values))^2
+  )
+  return(msle_value)
+}
+
+# Pulled from H14c_ensemble.R
+smape <- function(actual, forecast) {
+  mean(
+    200 * abs(actual - forecast) / (abs(actual) + abs(forecast)),
+    na.rm = TRUE
+  )
+}
+
+# Most of the time the dependent variable predictions are going to be based on a first_difference,
+# so the predicted values need to be converted from 
+convert_prediction_units = function(current_predictions, last_value, dependent_variable){
+  # First, it needs to be evaluated if "_first_difference" is contained in the dependent_variable name at all.
+  # If "_first_difference" is not in there, then no conversion is necessary
+  if (grepl("first_difference", dependent_variable)){
+    current_predictions = last_value + cumsum(current_predictions)
+  }
+  return(current_predictions)
+}
+```
+
+# Updating column lags to align all data for each date
+
+```{r}
+# Used Gemini Hydrogen 4.0 to iterate through all_tables
+for (tbl_name in names(city_tables)) {
+  city_msa_dataframe = city_tables[[tbl_name]]
+  city_msa_dataframe$date = as_date(city_msa_dataframe$date) # lubridate usage courtesy of Gemini Hydrogen 4.0
+  
+  # Used Gemini Hydrogen 4.0 to automatically assign lags to align all columns with the most recent date row (2026 Q3)
+  # 1. Sort chronologically ascending so the most recent date (2026-07-01) is the last row
+  city_msa_dataframe = city_msa_dataframe[order(city_msa_dataframe$date), ]
+  rownames(city_msa_dataframe) = NULL
+  
+  n_rows = nrow(city_msa_dataframe)
+  feature_cols = setdiff(names(city_msa_dataframe), "date")
+  
+  # 2. Lag each feature column that stops before the final row and rename to <col>_lagX
+  for (col_name in feature_cols) {
+    vec = city_msa_dataframe[[col_name]]
+    valid_idx = which(!is.na(vec))
+    
+    if (length(valid_idx) == 0) next
+    
+    last_valid_idx = max(valid_idx)
+    lag_n = n_rows - last_valid_idx
+    
+    if (lag_n > 0) {
+      # Shift values forward by lag_n rows, padding the earliest lag_n rows with NA
+      city_msa_dataframe[[col_name]] = vec[c(rep(NA_integer_, lag_n), seq_len(n_rows - lag_n))]
+      
+      # Rename column to <column_name>_lagX
+      names(city_msa_dataframe)[names(city_msa_dataframe) == col_name] = paste0(col_name, "_lag", lag_n)
+    }
+  }                                                                                                                                              
+  
+  # All rows are now populated in city_msa_dataframe up until 2026 Q3
+  
+  #######################################################################################
+  # Train/Test Split where dataframe is used as-is (future predictors have to be predicted using ARIMA/other)
+  #######################################################################################
+  
+  train_test_split = get_train_test_split(city_msa_dataframe)
+  train = train_test_split$train
+  test = train_test_split$test
+  
+  #######################################################################################
+  # Train/Test Split where all columns are offset by 4 quarters EXCEPT FOR ZHVI (future predictors are NOT predicted using ARIMA/other)
+  #######################################################################################
+  # Offsetting all columns except for ZHVI by 4 quarters
+  
+  train_test_split = get_train_test_split()
+  
+}
 ```
 
 ```{r}
-# Iterating through each metro_mapping row dataframe to create full city dataframes.
+city_msa_dataframe = city_tables[["albuquerque_nm_394312"]]
+#city_msa_dataframe = city_tables[["boston_ma_394404"]]
+#city_msa_dataframe = city_tables[["washington_dc_395209"]]
+city_msa_dataframe$date = as_date(city_msa_dataframe$date) # lubridate usage courtesy of Gemini Hydrogen 4.0
 
+# Used Gemini Hydrogen 4.0 to automatically assign lags to align all columns with the most recent date row (2026 Q3)
+# 1. Sort chronologically ascending so the most recent date (2026-07-01) is the last row
+city_msa_dataframe = city_msa_dataframe[order(city_msa_dataframe$date), ]
+rownames(city_msa_dataframe) = NULL
+
+n_rows = nrow(city_msa_dataframe)
+feature_cols = setdiff(names(city_msa_dataframe), "date")
+
+# 2. Lag each feature column that stops before the final row and rename to <col>_lagX
+for (col_name in feature_cols) {
+  vec = city_msa_dataframe[[col_name]]
+  valid_idx = which(!is.na(vec))
+  
+  if (length(valid_idx) == 0) next
+  
+  last_valid_idx = max(valid_idx)
+  lag_n = n_rows - last_valid_idx
+  
+  if (lag_n > 0) {
+    # Shift values forward by lag_n rows, padding the earliest lag_n rows with NA
+    city_msa_dataframe[[col_name]] = vec[c(rep(NA_integer_, lag_n), seq_len(n_rows - lag_n))]
+    
+    # Rename column to <column_name>_lagX
+    names(city_msa_dataframe)[names(city_msa_dataframe) == col_name] = paste0(col_name, "_lag", lag_n)
+  }
+}
+new_split = get_train_test_split(city_msa_dataframe)
+test = new_split$test
+train = new_split$train
+```
+
+```{r}
+head(train)
+```
+
+```{r}
+dependent_variable_msa_subset = lag_feature_columns(city_msa_dataframe[, !(names(city_msa_dataframe) %in% setdiff(dependent_variable_columns, "condo_co_op_home_price")), drop = FALSE], "condo_co_op_home_price")
+stationary_info = ensure_stationarity(dependent_variable_msa_subset, 
+                                      "condo_co_op_home_price",
+                                      stationarity_columns_to_ignore,
+                                      growth_rate_columns)
+stationary_df = stationary_info$df
+dependent_variable = stationary_info$dependent_variable
+```
+
+```{r}
+stationary_df
+```
+
+```{r}
+new_city_msa_df_elastic = remove_multicollinearity(stationary_df,
+                                           dependent_variable,
+                                           columns_to_ignore = columns_to_ignore,
+                                           model_selection = "elastic")
+new_city_msa_df_elastic
+```
+
+```{r}
+new_city_msa_df_elastic = remove_multicollinearity(stationary_df,
+                                           dependent_variable,
+                                           columns_to_ignore = columns_to_ignore,
+                                           model_selection = "elastic")
+new_city_msa_df_elastic
+```
+
+```{r}
+new_city_msa_df = remove_multicollinearity(stationary_df,
+                                           dependent_variable,
+                                           columns_to_ignore = columns_to_ignore,
+                                           correlation_threshold = 0.7,
+                                           model_selection = "none")
+new_city_msa_df
+```
+
+```{r}
+library(forecast)
+
+shifted_df = lag_feature_columns(new_city_msa_df_elastic, dependent_variable)
+
+new_split = get_train_test_split(new_city_msa_df_elastic)
+test = new_split$test
+train = new_split$train
+
+# Example: df has columns 'y' (target) and 'x1', 'x2', ...
+y <- train[[dependent_variable]]
+X <- train[, setdiff(colnames(train), c("date",dependent_variable))]  # all regressors
+
+train_y = ts(y, start=c(1926,1), frequency=4)
+train_X = ts(X, start=c(1926,1), frequency=4)
+
+# Ensure X is numeric and matches length of y
+X <- as.matrix(X)
+
+fit <- auto.arima(train_y, xreg = train_X)
+summary(fit)
+```
+
+```{r}
+fit2 = auto.arima(train_y)
+summary(fit2)
+```
+
+```{r}
+dependent_variable_msa_subset2 = city_msa_dataframe[, !(names(city_msa_dataframe) %in% setdiff(dependent_variable_columns, "condo_co_op_home_price")), drop = FALSE]
+dependent_variable_msa_subset2 = lag_feature_columns(dependent_variable_msa_subset2, "condo_co_op_home_price")
+stationary_info2 = ensure_stationarity(dependent_variable_msa_subset2, 
+                                      "condo_co_op_home_price",
+                                      stationarity_columns_to_ignore,
+                                      growth_rate_columns)
+stationary_df2 = stationary_info2$df
+dependent_variable2 = stationary_info2$dependent_variable
+
+shifted_df = remove_multicollinearity(stationary_df2,
+                                           dependent_variable2,
+                                           columns_to_ignore = columns_to_ignore,
+                                           model_selection = "elastic")
+
+shifted_df
+```
+
+```{r}
+new_split = get_train_test_split(new_city_msa_df_elastic)
+test = new_split$test
+train = new_split$train
+
+# Example: df has columns 'y' (target) and 'x1', 'x2', ...
+y <- train[[dependent_variable]]
+X <- train[, setdiff(colnames(train), c("date",dependent_variable))]  # all regressors
+
+train_y = ts(y, start=c(1926,1), frequency=4)
+train_X = ts(X, start=c(1926,1), frequency=4)
+
+# Ensure X is numeric and matches length of y
+X <- as.matrix(X)
+
+fit <- auto.arima(train_y, xreg = train_X)
+summary(fit)
+```
+
+```{r}
+# 1. Select the exact same regressor columns in the same order for the next 4 quarters
+xreg_cols <- setdiff(colnames(train), c("date", dependent_variable))
+test_X <- as.matrix(head(test[, xreg_cols, drop = FALSE], 4))
+
+# 2. Generate the 4-quarter forecast (h is automatically inferred from nrow(test_X))
+fc <- forecast(fit, xreg = test_X)
+
+# Extract the 4 point forecasts (returned as a ts object)
+pred_values <- fc$mean
+
+pred_values
+```
+
+```{r}
+#fc = forecast(fit2, h = 4)
+#pred_values = fc$mean
+final_predictions = convert_prediction_units(pred_values, 236711.8, dependent_variable)
+final_predictions
+```
+
+```{r}
+smape(final_predictions, tail(city_msa_dataframe$condo_co_op_home_price, 4))
+```
+
+```{r}
+fc = forecast(fit2, h = 4)
+pred_values = fc$mean
+final_predictions = convert_prediction_units(pred_values, 236711.8, dependent_variable2)
+final_predictions
+```
+
+```{r}
+smape(final_predictions, tail(city_msa_dataframe$condo_co_op_home_price, 4))
+```
+```
+
+```{r}
+complete_train = train[complete.cases(train), , drop = FALSE]
+```
+
+
+
+```{r}
+train_ts = ts(complete_train[, setdiff(colnames(complete_train), c("date"))], start=c(2004, 10), frequency=4)
+var00 = VAR(train_ts, p = 5, type = "both")
 ```
