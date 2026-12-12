@@ -1,14 +1,16 @@
 #######################################################################################
 # The purpose of this file is to evaluate if a column is stationary or not.
-# If a column is not stationary, it is replaced with the growth rate.
+# If a column is not stationary, it is replaced with the growth rate or first difference.
 #######################################################################################
+
+# The entire script below was generated using Gemini Hydrogen 4.0 after the original script had bugs with some edge cases (which are now fixed in this version).
 
 library(urca)
 library(dplyr)
 library(xts)
 
 # Because there are 0 values from first_difference due to the fact that some columns were based on annual values and the year isn't over,
-# I had Gemini Hydrogen 4.0 write a function to shift the values of that column further so the string of 0 values doesn't persist.
+# shift the values of that column further so the string of 0 values doesn't persist.
 
 adjust_recent_year_zero_lags = function(df, date_col = "date") {
   if (!date_col %in% names(df)) {
@@ -69,6 +71,84 @@ adjust_recent_year_zero_lags = function(df, date_col = "date") {
   return(df)
 }
 
+assign_forecast_lags = function(df, date_cutoff, exclude_cols = c("date"), date_col = "date") {
+  if (!date_col %in% names(df)) {
+    stop(paste("Column", date_col, "not found in dataframe."))
+  }
+  
+  dates = as.Date(df[[date_col]])
+  valid_date_idx = which(!is.na(dates))
+  if (length(valid_date_idx) == 0) {
+    return(df)
+  }
+  
+  # Order chronologically (oldest to newest) so lagging shifts values forward in time
+  ord = valid_date_idx[order(dates[valid_date_idx])]
+  chron_dates = dates[ord]
+  
+  # Target 2026 Q4 - 2027 Q3 rows (fallback to rows after date_cutoff if none exist)
+  target_chron_idx = which(chron_dates >= as.Date("2026-10-01") & chron_dates <= as.Date("2027-09-30"))
+  if (length(target_chron_idx) == 0) {
+    target_chron_idx = which(chron_dates > date_cutoff)
+  }
+  if (length(target_chron_idx) == 0) {
+    return(df)
+  }
+  
+  candidate_cols = setdiff(names(df), exclude_cols)
+  
+  for (col in candidate_cols) {
+    if (!is.numeric(df[[col]])) {
+      next
+    }
+    
+    chron_vals = df[[col]][ord]
+    
+    # Skip if all 2026 Q4 - 2027 Q3 rows already have data or if column has no valid values
+    if (!any(is.na(chron_vals[target_chron_idx])) || all(is.na(chron_vals))) {
+      next
+    }
+    
+    # Find the minimum additional lag k needed so every target row contains non-NA data
+    max_possible_lag = min(target_chron_idx) - 1L
+    if (max_possible_lag < 1L) {
+      next
+    }
+    
+    required_lag = NA_integer_
+    for (k in seq_len(max_possible_lag)) {
+      if (!any(is.na(chron_vals[target_chron_idx - k]))) {
+        required_lag = k
+        break
+      }
+    }
+    
+    if (is.na(required_lag)) {
+      next
+    }
+    
+    # Shift values forward by required_lag rows in chronological order
+    n_chron = length(chron_vals)
+    shifted_chron = c(rep(NA_real_, required_lag), chron_vals[1:(n_chron - required_lag)])
+    df[[col]][ord] = shifted_chron
+    
+    # Reflect the updated lag amount in the column name
+    if (grepl("_lag[0-9]+", col)) {
+      current_lag = as.integer(sub(".*_lag([0-9]+).*", "\\1", col))
+      new_lag = current_lag + required_lag
+      new_col_name = sub("_lag[0-9]+", paste0("_lag", new_lag), col)
+    } else if (grepl("_(first_difference|growth_rate)$", col)) {
+      new_col_name = sub("_(first_difference|growth_rate)$", paste0("_lag", required_lag, "_\\1"), col)
+    } else {
+      new_col_name = paste0(col, "_lag", required_lag)
+    }
+    
+    names(df)[names(df) == col] = new_col_name
+  }
+  
+  return(df)
+}
+
 check_stationarity = function(variable_xts){
   variable_is_stationary = TRUE
   # KPSS Test: test-stat is bigger than 1% critical value, reject the null (series is NOT stationary).
@@ -93,11 +173,6 @@ ensure_stationarity = function(df,
   #######################################################################################
   # Identifying dependent variable start date
   #######################################################################################
-  # Used Gemini Hydrogen 4.0 to find the most recent date where the dependent variable is
-  # not NA, which informs the most recent date to use to pass into the subset for check_stationarity.
-  # This is done to evaluate stationarity based only on data that will actually be used for
-  # modeling and prediction purposes.
-  
   # Identify rows where dependent_variable is NOT NA (or NULL if stored as a list-column)
   col_values = df[[dependent_variable]]
   is_present = if (is.list(col_values)) {
@@ -113,27 +188,13 @@ ensure_stationarity = function(df,
   #######################################################################################
   # Evaluating which columns are not stationary
   #######################################################################################
-  # Used Gemini Hydrogen 4.0 to evaluate the stationarity of each column
-  # and determine whether a growth rate or first difference transformation can be applied.
   candidate_cols = setdiff(names(df), c("date", columns_to_ignore))
   
   for (col in candidate_cols) {
-    # Subset to observations on or before date_cutoff with non-missing values
+    # Evaluate stationarity using observations on or before date_cutoff
     subset_idx = !is.na(dates) & dates <= date_cutoff & !is.na(df[[col]])
     subset_rows = which(subset_idx)
     df_subset = df[subset_rows, col, drop = FALSE]
-    
-    # Build df_subset_plus_one with one additional row for the next earliest date after df_subset
-    after_rows = which(!is.na(dates) & dates > date_cutoff & !is.na(df[[col]]))
-    has_plus_one = length(after_rows) > 0
-    
-    if (has_plus_one) {
-      next_earliest_row = after_rows[which.min(dates[after_rows])]
-      plus_one_rows = sort(c(subset_rows, next_earliest_row))
-      df_subset_plus_one = df[plus_one_rows, col, drop = FALSE]
-    } else {
-      df_subset_plus_one = df_subset
-    }
     
     variable_xts = xts(
       x = df_subset,
@@ -143,30 +204,26 @@ ensure_stationarity = function(df,
     is_stationary = check_stationarity(variable_xts)
     
     if (!is_stationary) {
-      # [EVAN] Evaluating based on df_subset, as that is the set of values we care about.
+      # Compute transformation across all chronological non-NA rows so existing
+      # 2026 Q4 - 2027 Q3 values are transformed and preserved
+      non_na_idx = which(!is.na(dates) & !is.na(df[[col]]))
+      non_na_idx = non_na_idx[order(dates[non_na_idx])]
+      vals = df[[col]][non_na_idx]
+      
       use_growth_rate = col %in% unique(c(growth_rate_columns))
       if (use_growth_rate) {
         new_col_name = paste0(col, "_growth_rate")
-        transformed_vals = if (has_plus_one) {
-          diff(log(df_subset_plus_one[[col]]))
-        } else {
-          c(NA, diff(log(df_subset[[col]])))
-        }
+        transformed_vals = c(NA_real_, diff(log(vals)))
       } else {
         # Forced to first difference or contains zero/negative values: convert to first difference
         new_col_name = paste0(col, "_first_difference")
-        transformed_vals = if (has_plus_one) {
-          diff(df_subset_plus_one[[col]])
-        } else {
-          c(NA, diff(df_subset[[col]]))
-        }
-      }  
-      # Update df_subset and write the differenced values back to df
-      df_subset[[col]] = transformed_vals
+        transformed_vals = c(NA_real_, diff(vals))
+      }
+      
       df[[col]] = NA_real_
-      df[subset_rows, col] = df_subset[[col]]
+      df[non_na_idx, col] = transformed_vals
       names(df)[names(df) == col] = new_col_name
-        
+      
       # Track the new name if the dependent variable was transformed
       if (col == dependent_variable) {
         updated_dependent_variable = new_col_name
@@ -174,8 +231,15 @@ ensure_stationarity = function(df,
     }
   }
   
+  df = adjust_recent_year_zero_lags(df)
+  df = assign_forecast_lags(
+    df = df,
+    date_cutoff = date_cutoff,
+    exclude_cols = unique(c("date", dependent_variable, updated_dependent_variable, columns_to_ignore))
+  )
+  
   return(list(
-    df = adjust_recent_year_zero_lags(df),
+    df = df,
     dependent_variable = updated_dependent_variable
   ))
 }
