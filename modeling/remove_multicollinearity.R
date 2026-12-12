@@ -12,6 +12,7 @@ remove_multicollinearity = function(df,
                                     dependent_variable,
                                     correlation_threshold = 0.9,
                                     vif_threshold = 5,
+                                    alpha = 0.7,
                                     columns_to_ignore = c(), 
                                     verbose = FALSE,
                                     model_selection = "none"){
@@ -60,7 +61,7 @@ remove_multicollinearity = function(df,
     final_df = df[, unique(c("date", dependent_variable, names(df_reduced))), drop = FALSE]
   }
   # Section written using Gemini Hydrogen 4.0
-  if (model_selection == "elastic"){
+  if (model_selection %in% c("elastic", "elastic_stepwise")){
     #######################################################################################
     # Using Elastic Net to select the "best" initial set of variables
     #######################################################################################
@@ -77,14 +78,62 @@ remove_multicollinearity = function(df,
     
     set.seed(123)
     # Use alpha = 1 for pure Lasso, or e.g. alpha = 0.8 for sparse Elastic Net
-    cv_fit <- cv.glmnet(X, y, alpha = 0.7, standardize = TRUE)
+    cv_fit <- cv.glmnet(X, y, alpha = alpha, standardize = TRUE)
     
     # Extract non-zero coefficients (use s = "lambda.1se" for an even stricter, sparser subset)
-    coefs <- coef(cv_fit, s = "lambda.min")
+    coefs <- coef(cv_fit, s = "lambda.1se")
     selected_vars <- rownames(coefs)[as.numeric(coefs) != 0]
     selected_vars <- setdiff(selected_vars, "(Intercept)")
     
     final_df = df[, unique(c("date", dependent_variable, selected_vars)), drop = FALSE]
+    
+    #######################################################################################
+    # 2. Optional stepwise refinement via olsrr (falls back to Elastic Net on warnings)
+    #######################################################################################
+    # Used Gemini Hydrogen 4.0 to write elastic_stepwise version.
+    if (model_selection == "elastic_stepwise" && length(selected_vars) > 1) {
+      final_df <- tryCatch(
+        {
+          step_data <- df[, c(dependent_variable, selected_vars), drop = FALSE]
+          step_data <- step_data[complete.cases(step_data), , drop = FALSE]
+          
+          # Ensure enough residual degrees of freedom for OLS and olsrr assumption checks
+          if (nrow(step_data) <= length(selected_vars) + 3) {
+            stop("Insufficient complete rows for olsrr stepwise selection.")
+          }
+          
+          step_formula <- reformulate(termlabels = selected_vars, response = dependent_variable)
+          full_lm <- lm(step_formula, data = step_data)
+          
+          if (any(is.na(coef(full_lm)))) {
+            stop("Rank-deficient OLS fit prior to stepwise selection.")
+          }
+          
+          step_fit <- olsrr::ols_step_both_p(full_lm)
+          
+          # Extract surviving predictors from the final fitted model (compatible across olsrr versions)
+          step_vars <- setdiff(names(coef(step_fit$model)), "(Intercept)")
+          step_vars <- gsub("`", "", step_vars)
+          step_vars <- intersect(selected_vars, step_vars)
+          
+          df[, unique(c("date", dependent_variable, step_vars)), drop = FALSE]
+        },
+        warning = function(w) {
+          message(sprintf(
+            "olsrr warning for %s (%s) — falling back to Elastic Net: %s",
+            dependent_variable, conditionMessage(w), paste(selected_vars, collapse = ", ")
+          ))
+          final_df
+        },
+        error = function(e) {
+          message(sprintf(
+            "olsrr error for %s (%s) — falling back to Elastic Net.",
+            dependent_variable, conditionMessage(e)
+          ))
+          final_df
+        }
+      )
+    }
   } 
   
   return(final_df)
