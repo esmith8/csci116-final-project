@@ -125,6 +125,14 @@ growth_rate_columns = c(
 # Defining useful functions
 
 ```{r}
+# Used Gemini Hydrogen 4.0 to get logic for appending an item to the end of a list, made it a function for reusability.
+append_item_to_list = function(current_list, item){
+  current_list[[length(current_list) + 1]] = item
+  return (current_list)
+}
+```
+
+```{r}
 # Used Gemini Hydrogen 4.0 to generate a function which will shift all rows back (except for the dependent variable) by a specified number of quarters. In this case, I am shifting back by 4 quarters to generate predictions for the year 2027 using existing data.
 lag_feature_columns = function(df, dependent_variable, n = 4) {
   if (!"date" %in% names(df)) {
@@ -257,6 +265,7 @@ smape <- function(forecast, actual) {
 }
 
 # Pulled from H14c_ensemble.R
+# Changed step size m to 1 because the data is already seasonally adjusted
 mase <- function(forecast, actual, train, m = 1) {
   
   train <- as.numeric(train)
@@ -287,6 +296,43 @@ calculate_performance_metrics = function(predicted_values, actual_values, train_
   )
 }
 
+# Used Gemini Hydrogen 4.0 to write a function to select the best set of performance metrics
+# out of a list of performance metrics. The current logic is that if a set of performance
+# metrics has at least 3 out of 5 overall best values, then that is the best.
+# Otherwise, use the set with the lowest RMSE value.
+select_best_model <- function(metrics_list) {
+  if (length(metrics_list) == 0) {
+    stop("metrics_list cannot be empty.")
+  }
+  if (length(metrics_list) == 1) {
+    return(1L)
+  }
+
+  metric_names <- c("rmse", "mae", "msle", "smape", "mase")
+  win_counts <- integer(length(metrics_list))
+
+  for (metric in metric_names) {
+    vals <- sapply(metrics_list, function(m) m[[metric]])
+
+    # Skip the metric if all models produced NA/NaN (e.g., negative values in MSLE)
+    if (all(is.na(vals))) next
+
+    min_val <- min(vals, na.rm = TRUE)
+    winners <- which(!is.na(vals) & vals == min_val)
+    win_counts[winners] <- win_counts[winners] + 1L
+  }
+
+  # Return the index if a single model holds at least 3 best metrics
+  majority_winners <- which(win_counts >= 3L)
+  if (length(majority_winners) == 1L) {
+    return(majority_winners)
+  }
+
+  # Otherwise, return the index with the lowest RMSE
+  rmse_vals <- sapply(metrics_list, function(m) m[["rmse"]])
+  return(which.min(rmse_vals))
+}
+
 
 # Most of the time the dependent variable predictions are going to be based on a first_difference,
 # so the predicted values need to be converted from 
@@ -309,6 +355,50 @@ convert_df_to_ts = function(df){
     frequency = 4
   )
   return(new_ts)
+}
+```
+
+```{r}
+# Defining function to break down a dataset into principal components
+calculate_principal_components = function(complete_train_df, dependent_variable){
+  #complete_train_df = train_df[complete.cases(train_df), , drop = FALSE]
+  principal_component_subset = complete_train_df[, !(names(complete_train_df) %in% c("date", dependent_variable_columns, dependent_variable)), drop = FALSE]
+  scaled_principal_component_subset = prcomp(principal_component_subset, scale = TRUE)
+  return(scaled_principal_component_subset)
+}
+
+# Defining function to fit a DFM model given a number of principal components and VAR lags and return the model predictions.
+# This function is based on my submission from Assignment 7.
+fit_and_forecast_dfm = function(complete_train_df,
+                                principal_component_df,
+                                dependent_variable,
+                                number_of_principal_components,
+                                number_of_lags_to_include){
+  pcs = principal_component_df$x[, 1:number_of_principal_components]
+  pcs_with_date = cbind(complete_train_df[, 1, drop = FALSE], pcs) # The first column is the date column.
+  pcs_ts = convert_df_to_ts(pcs_with_date)
+  
+  data = data.frame(complete_train_df[[dependent_variable]], pcs_ts)
+  
+  colnames(data)[1] = dependent_variable
+  
+  # Used Gemini Hydrogen 4.0 to ensure the lm formula would work
+  lm_fit = lm(as.formula(paste(dependent_variable, "~ .")),data)
+  
+  var_model = VAR(pcs_ts, p = number_of_lags_to_include, type = "both")
+  
+  principal_component_forecast = predict(var_model, n.ahead = 4, ci = 0.95)
+  
+  # Used Gemini Hydrogen 4.0 to dynamically name/organize the principal component forecasst dataframe.
+  pc_names <- paste0("PC", 1:number_of_principal_components)
+  pc_fcst <- as.data.frame(
+    lapply(pc_names, function(name) principal_component_forecast$fcst[[name]][, "fcst"])
+  )
+  colnames(pc_fcst) <- pc_names
+  
+  dfm_predictions = predict(lm_fit, newdata = pc_fcst)
+  
+  return(dfm_predictions)
 }
 ```
 
@@ -395,6 +485,11 @@ for (tbl_name in c("albuquerque_nm_394312")) {
                                            columns_to_ignore = columns_to_ignore,
                                            model_selection = "elastic_stepwise")
     
+    shifted_msa_df_no_high_correlation = remove_multicollinearity(shifted_stationary_df,
+                                           shifted_stationary_dependent_variable,
+                                           columns_to_ignore = columns_to_ignore,
+                                           model_selection = "none")
+    
     # Getting relevant train and test splits
     msa_train_test_split = get_train_test_split(msa_df_stationary_no_multicollinearity)
     msa_train = msa_train_test_split$train
@@ -408,9 +503,22 @@ for (tbl_name in c("albuquerque_nm_394312")) {
     shifted_msa_full_train = shifted_msa_train_test_split$full_train
     shifted_msa_forecast = shifted_msa_train_test_split$forecast
     
+    msa_only_stationary_train_test_split = get_train_test_split(stationary_df)
+    msa_only_stationary_train = msa_only_stationary_train_test_split$train
+    msa_only_stationary_test = msa_only_stationary_train_test_split$test
+    msa_only_stationary_full_train = msa_only_stationary_train_test_split$full_train
+    msa_only_stationary_forecast = msa_only_stationary_train_test_split$forecast
+    
+    shifted_msa_only_stationary_train_test_split = get_train_test_split(shifted_stationary_df)
+    shifted_msa_only_stationary_train = shifted_msa_only_stationary_train_test_split$train
+    shifted_msa_only_stationary_test = shifted_msa_only_stationary_train_test_split$test
+    shifted_msa_only_stationary_full_train = shifted_msa_only_stationary_train_test_split$full_train
+    shifted_msa_only_stationary_forecast = shifted_msa_only_stationary_train_test_split$forecast
+    
     # Getting single series versions of the dependent variable
     raw_train_test_split = get_train_test_split(df_without_other_dependent_variables)
-    raw_train_ts = convert_df_to_ts(raw_train_test_split$train[, c("date", dependent_variable)])
+    raw_train_ts_with_na = convert_df_to_ts(raw_train_test_split$train[, c("date", dependent_variable)])
+    raw_train_ts = convert_df_to_ts(na.omit(raw_train_test_split$train[, c("date", dependent_variable)]))
     raw_test_ts = convert_df_to_ts(raw_train_test_split$test[, c("date", dependent_variable)])
     raw_full_train_ts = convert_df_to_ts(raw_train_test_split$full_train[, c("date", dependent_variable)])
     
@@ -428,8 +536,8 @@ for (tbl_name in c("albuquerque_nm_394312")) {
                                                                      dependent_variable)
     baseline_arima_performance_metrics = calculate_performance_metrics(baseline_arima_test_final_predictions,
                                                         raw_test_ts,
-                                                        na.omit(raw_train_ts))
-    
+                                                        raw_train_ts)
+
     # Fitting ARIMA model with regressors
     # Used Gemini Hydrogen 4.0 to fix issues with column subsetting
     train_y = convert_df_to_ts(shifted_msa_train[, c("date", shifted_stationary_dependent_variable), drop = FALSE])
@@ -450,17 +558,175 @@ for (tbl_name in c("albuquerque_nm_394312")) {
     
     xreg_arima_performance_metrics = calculate_performance_metrics(xreg_arima_test_final_predictions,
                                                                    raw_test_ts,
-                                                                   na.omit(raw_train_ts))
+                                                                   raw_train_ts)
     
     #######################################################################################
     # Fitting StructTS models
     #######################################################################################
+    level_state_space = StructTS(raw_train_ts, type = "level")
+    level_state_space_forecast = forecast(level_state_space, h = 4)
     
+    level_state_space_performance_metrics = calculate_performance_metrics(
+      as.numeric(level_state_space_forecast$mean),
+      raw_test_ts,
+      raw_train_ts
+    )
+    
+    trend_state_space = StructTS(raw_train_ts, type = "trend")
+    trend_state_space_forecast = forecast(trend_state_space, h = 4)
+    
+    trend_state_space_performance_metrics = calculate_performance_metrics(
+      as.numeric(trend_state_space_forecast$mean),
+      raw_test_ts,
+      raw_train_ts
+    )
+    
+    #######################################################################################
+    # Fitting VAR models
+    #######################################################################################
+    # VAR function will only work if all of the rows in the training dataframe are complete (no NA values allowed)
+    # This won't remove any recent rows, but will remove some earlier rows which don't have complete information.
+    complete_msa_train = msa_train[complete.cases(msa_train), , drop = FALSE]
+    complete_msa_train_ts = convert_df_to_ts(complete_msa_train)
+    list_of_var_performance_metrics = list()
+    
+    number_of_lags_to_try = ncol(complete_msa_train_ts) - 1 # This is the point where VARselect ends up breaking down, so it's best to limit the number of lags to include to this amount
+    for (number_of_lags_to_include in 1:number_of_lags_to_try){
+      var_model = VAR(complete_msa_train_ts, p = number_of_lags_to_include, type = "both")
+      
+      var_model_prediction = predict(var_model, n.ahead = 4, ci = 0.95)
+      
+      var_model_forecast = convert_prediction_units(
+        var_model_prediction$fcst[[stationary_dependent_variable]][, "fcst"],
+        fifth_most_recent_dependent_variable_value,
+        stationary_dependent_variable
+      )
+      
+      var_performance_metrics = calculate_performance_metrics(
+        var_model_forecast,
+        raw_test_ts,
+        raw_train_ts
+      )
+      
+      list_of_var_performance_metrics = append_item_to_list(list_of_var_performance_metrics, var_performance_metrics)
+    }
+    
+    best_var_model_lag = select_best_model(list_of_var_performance_metrics)
+    
+    #######################################################################################
+    # Fitting DFM models
+    #######################################################################################
+    complete_msa_only_stationary = msa_only_stationary_train[complete.cases(msa_only_stationary_train), , drop = FALSE]
+    principal_components_train = calculate_principal_components(complete_msa_only_stationary, stationary_dependent_variable)
+    
+    # I only want to test 7 principal components at most
+    max_principal_components = min(7, ncol(principal_components_train$rotation))
+    
+    number_of_lags_to_try = max_principal_components - 1
+    
+    list_of_pc_lag_combinations = list()
+    list_of_dfm_performance_metrics =list()
+    
+    for (number_of_principal_components in 2:max_principal_components){
+      for (number_of_lags in 1:number_of_lags_to_try){
+        pc_lag_combination = list(
+          principal_components = number_of_principal_components,
+          lags = number_of_lags
+        )
+        
+        dfm_predictions = fit_and_forecast_dfm(
+          complete_msa_only_stationary,
+          principal_components_train,
+          stationary_dependent_variable,
+          number_of_principal_components,
+          number_of_lags
+        )
+      
+        dfm_forecast = convert_prediction_units(dfm_predictions, fifth_most_recent_dependent_variable_value, stationary_dependent_variable)
+        
+        dfm_performance_metrics = calculate_performance_metrics(
+          dfm_forecast,
+          raw_test_ts,
+          raw_train_ts
+        )
+        
+        # Appending pc and lag combinations + performance metrics to their respective lists
+        list_of_pc_lag_combinations = append_item_to_list(list_of_pc_lag_combinations, pc_lag_combination)
+        list_of_dfm_performance_metrics = append_item_to_list(list_of_dfm_performance_metrics, dfm_performance_metrics)
+        
+      }
+    }
+    
+    # Now that all of the dynamic factor models have been calculated, it is necessary to determine the best model.
+    best_dfm_index = select_best_model(list_of_dfm_performance_metrics)
+    best_pc_lag_combination = list_of_pc_lag_combinations[best_dfm_index]
+    best_dfm_performance_metrics = list_of_dfm_performance_metrics[best_dfm_index]
+    
+    #######################################################################################
+    # Fitting NNETAR models (Neural Network Autoregression)
+    #######################################################################################
+    # Used Gemini Hydrogen 4.0 to fit a NNETAR model with regressors using principal components.
+    # 2. Multivariate NNETAR with PCA regressors (analogous to xreg_arima)
+    # nnetar() errors on leading NAs in xreg/y, so filter to complete training rows first
+    complete_shifted_train = shifted_msa_only_stationary_train[complete.cases(shifted_msa_only_stationary_train), , drop = FALSE]
+    principal_components_train = calculate_principal_components(complete_shifted_train, shifted_stationary_dependent_variable)
+    
+    nnetar_train_y = convert_df_to_ts(
+      complete_shifted_train[, c("date", shifted_stationary_dependent_variable), drop = FALSE]
+    )
+    
+    # I only want to test 7 principal components at most
+    max_principal_components = min(7, ncol(principal_components_train$rotation))
+    principal_component_candidates = 2:max_principal_components
+    list_of_nnetar_performance_metrics = list()
+    for (num_pcs in principal_component_candidates){
+      # Use the top `num_pcs` principal component scores for training
+      nnetar_train_x = as.matrix(principal_components_train$x[, 1:num_pcs, drop = FALSE])
+  
+      # Project the matching test split onto the training PCA rotation (prevents data leakage)
+      nnetar_test_x = as.matrix(
+        predict(principal_components_train, newdata = shifted_msa_only_stationary_test)[, 1:num_pcs, drop = FALSE]
+      )
+  
+      set.seed(116)
+      xreg_nnetar = nnetar(
+        nnetar_train_y,
+        xreg = nnetar_train_x,
+        size = 3,
+        decay = 0.1,
+        MaxNWts = 5000
+      )
+      xreg_nnetar_test_forecast = forecast(xreg_nnetar, xreg = nnetar_test_x, h = 4)
+  
+      xreg_nnetar_test_final_predictions = convert_prediction_units(
+        as.numeric(xreg_nnetar_test_forecast$mean),
+        fifth_most_recent_dependent_variable_value,
+        shifted_stationary_dependent_variable
+      )
+      xreg_nnetar_performance_metrics = calculate_performance_metrics(
+        xreg_nnetar_test_final_predictions,
+        raw_test_ts,
+        raw_train_ts
+      )
+      
+      list_of_nnetar_performance_metrics = append_item_to_list(list_of_nnetar_performance_metrics, xreg_nnetar_performance_metrics)
+    }
+    
+    best_nnetar_index = select_best_model(list_of_nnetar_performance_metrics)
+    best_nnetar_pcs = principal_component_candidates[best_nnetar_index]
+    best_nnetar_performance_metrics = list_of_nnetar_performance_metrics[best_nnetar_index]
     
     cat(xreg_arima_performance_metrics)
   }
   
   
+}
+```
+
+```{r}
+for (metric in list_of_var_performance_metrics){
+  print("BREAKPOINT")
+  print(metric)
 }
 ```
 
