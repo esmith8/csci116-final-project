@@ -47,6 +47,7 @@ setwd("..")
 config = parseTOML("config_template.toml")
 database_path = config$DATABASE$database_path
 city_database_path = config$DATABASE$city_database_path
+forecast_date = as.Date(config$CONSTANTS$forecast_date)
 
 # Establishing SQLite database connection
 con = dbConnect(RSQLite::SQLite(), dbname = database_path)
@@ -75,7 +76,9 @@ city_tables = setNames(
 ```{r}
 # Used Gemini Hydrogen 4.0 to get a train/test split, where the test data is comprised of the 4 most recent rows and the remainder is train data.
 get_train_test_split = function(df, n = 4) {
-  dates = if (inherits(df$date, c("Date", "POSIXt"))) df$date else as.Date(df$date)
+  df_before_forecast = df[df$date < forecast_date, ]
+  df_forecast = df[df$date >= forecast_date, ] # Dataset used for forecasting
+  dates = if (inherits(df_before_forecast$date, c("Date", "POSIXt"))) df_before_forecast$date else as.Date(df$date)
   
   # Get the n most recent distinct dates (excluding NAs)
   recent_dates = head(sort(unique(dates), decreasing = TRUE), n)
@@ -84,8 +87,10 @@ get_train_test_split = function(df, n = 4) {
   is_recent = !is.na(dates) & (dates %in% recent_dates)
   
   train_test_split = list(
-    test = df[is_recent, , drop = FALSE],
-    train  = df[!is_recent, , drop = FALSE]
+    test = df_before_forecast[is_recent, , drop = FALSE],
+    train  = df_before_forecast[!is_recent, , drop = FALSE],
+    forecast = df_forecast,
+    full_train = df_before_forecast # This contains all data used to train the "final" model before making a 2027 forecast.
   )
   
   return(train_test_split)
@@ -122,32 +127,82 @@ growth_rate_columns = c(
 ```{r}
 # Used Gemini Hydrogen 4.0 to generate a function which will shift all rows back (except for the dependent variable) by a specified number of quarters. In this case, I am shifting back by 4 quarters to generate predictions for the year 2027 using existing data.
 lag_feature_columns = function(df, dependent_variable, n = 4) {
-  feature_cols = setdiff(names(df), c("date", dependent_variable))
+  if (!"date" %in% names(df)) {
+    stop("Column 'date' not found in dataframe.")
+  }
   if (n < 0 || n != as.integer(n)) {
     stop("n must be a non-negative integer.")
   }
+
+  # Detect existing date ordering (ascending vs. descending) before adding new rows
+  existing_dates = as.Date(df[["date"]])
+  valid_dates = existing_dates[!is.na(existing_dates)]
+  is_descending = length(valid_dates) >= 2 && valid_dates[1] > valid_dates[length(valid_dates)]
+
+  # Add target forecast dates if they do not already exist in df
+  #target_dates = as.Date(c("2026-10-01", "2027-01-01", "2027-04-01", "2027-07-01"))
+  # Generate n - 1 quarter-start target dates starting from forecast_date
+  forecast_date = as.Date(forecast_date)
+  if (is.na(forecast_date)) {
+    stop("forecast_date must be a valid Date or date string (e.g., '2026-10-01').")
+  }
+  q_month = ((as.integer(format(forecast_date, "%m")) - 1L) %/% 3L) * 3L + 1L
+  quarter_start = as.Date(sprintf("%s-%02d-01", format(forecast_date, "%Y"), q_month))
+
+  target_dates = if (n > 1) {
+    seq(from = quarter_start, by = "quarter", length.out = n)
+  } else {
+    as.Date(character(0))
+  }
+  missing_dates = target_dates[!(target_dates %in% valid_dates)]
+
+  if (length(missing_dates) > 0) {
+    # Create typed NA rows matching all existing column classes
+    new_rows = df[rep(NA_integer_, length(missing_dates)), , drop = FALSE]
+
+    if (inherits(df[["date"]], "Date")) {
+      new_rows[["date"]] = missing_dates
+    } else if (inherits(df[["date"]], "POSIXt")) {
+      tz_val = attr(df[["date"]], "tzone")
+      new_rows[["date"]] = as.POSIXct(missing_dates, tz = if (is.null(tz_val)) "UTC" else tz_val)
+    } else {
+      new_rows[["date"]] = as.character(missing_dates)
+    }
+
+    df = rbind(df, new_rows)
+    rownames(df) = NULL
+
+    # Keep rows in their original chronological direction so lag offsets align by quarter
+    order_idx = order(as.Date(df[["date"]]), decreasing = is_descending)
+    df = df[order_idx, , drop = FALSE]
+    rownames(df) = NULL
+  }
+
   if (n == 0) {
     return(df)
   }
-  
+
+  feature_cols = setdiff(names(df), c("date", dependent_variable))
   missing_cols = setdiff(feature_cols, names(df))
   if (length(missing_cols) > 0) {
     stop(paste("Columns not found in dataframe:", paste(missing_cols, collapse = ", ")))
   }
-  
+
   n_rows = nrow(df)
-  
+
   for (col_name in feature_cols) {
     vec = df[[col_name]]
-    
+
     if (n >= n_rows) {
       df[[col_name]] = vec[rep(NA_integer_, n_rows)]
+    } else if (is_descending) {
+      # Newest-first: pull values from n rows further down (earlier in time)
+      df[[col_name]] = vec[c(seq(n + 1, n_rows), rep(NA_integer_, n))]
     } else {
-      # Shift values down by n rows (lagging them back n periods in time),
-      # padding the earliest n rows with NA
+      # Oldest-first: shift values down by n rows (lagging back n quarters in time)
       df[[col_name]] = vec[c(rep(NA_integer_, n), seq_len(n_rows - n))]
     }
-    
+
     # Increment existing _lagX by n, or add _lag<n> if unlagged
     if (grepl("_lag[0-9]+", col_name)) {
       current_lag = as.integer(sub(".*_lag([0-9]+).*", "\\1", col_name))
@@ -158,16 +213,16 @@ lag_feature_columns = function(df, dependent_variable, n = 4) {
     } else {
       new_col_name = paste0(col_name, "_lag", n)
     }
-    
+
     names(df)[names(df) == col_name] = new_col_name
   }
-  
+
   return(df)
 }
 ```
 
 ```{r}
-# RMSE, MAE, and MSLE are my primary model performance metrics
+# RMSE, MAE, MSLE, and SMAPE are my primary model performance metrics
 rmse = function(predicted_values, actual_values){
   rmse_value = sqrt(
     mean(
@@ -194,12 +249,44 @@ msle = function(predicted_values, actual_values){
 }
 
 # Pulled from H14c_ensemble.R
-smape <- function(actual, forecast) {
+smape <- function(forecast, actual) {
   mean(
     200 * abs(actual - forecast) / (abs(actual) + abs(forecast)),
     na.rm = TRUE
   )
 }
+
+# Pulled from H14c_ensemble.R
+mase <- function(forecast, actual, train, m = 1) {
+  
+  train <- as.numeric(train)
+  actual <- as.numeric(actual)
+  forecast <- as.numeric(forecast)
+  
+  scale <- mean(abs(diff(train, lag = round(m))), na.rm = TRUE)
+  
+  if (is.na(scale) || scale == 0) {
+    scale <- mean(abs(diff(train, lag = 1)), na.rm = TRUE)
+  }
+  
+  if (is.na(scale) || scale == 0) {
+    return(NA_real_)
+  }
+  
+  mean(abs(actual - forecast), na.rm = TRUE) / scale
+}
+
+# Get all relevant performance metrics
+calculate_performance_metrics = function(predicted_values, actual_values, train_values){
+  performance_metrics = list(
+    rmse = rmse(predicted_values, actual_values),
+    mae = mae(predicted_values, actual_values),
+    msle = msle(predicted_values, actual_values),
+    smape = smape(predicted_values, actual_values),
+    mase = mase(predicted_values, actual_values, train_values)
+  )
+}
+
 
 # Most of the time the dependent variable predictions are going to be based on a first_difference,
 # so the predicted values need to be converted from 
@@ -213,11 +300,24 @@ convert_prediction_units = function(current_predictions, last_value, dependent_v
 }
 ```
 
+```{r}
+# Used Gemini Hydrogen 4.0 to convert a dataframe to ts
+convert_df_to_ts = function(df){
+  new_ts = ts(
+    df[, setdiff(names(df), "date"), drop = FALSE],
+    start = c(lubridate::year(df$date[1]), lubridate::quarter(df$date[1])),
+    frequency = 4
+  )
+  return(new_ts)
+}
+```
+
 # Updating column lags to align all data for each date
 
 ```{r}
 # Used Gemini Hydrogen 4.0 to iterate through all_tables
-for (tbl_name in names(city_tables)) {
+#for (tbl_name in names(city_tables)) {
+for (tbl_name in c("albuquerque_nm_394312")) {
   city_msa_dataframe = city_tables[[tbl_name]]
   city_msa_dataframe$date = as_date(city_msa_dataframe$date) # lubridate usage courtesy of Gemini Hydrogen 4.0
   
@@ -250,20 +350,116 @@ for (tbl_name in names(city_tables)) {
   
   # All rows are now populated in city_msa_dataframe up until 2026 Q3
   
-  #######################################################################################
-  # Train/Test Split where dataframe is used as-is (future predictors have to be predicted using ARIMA/other)
-  #######################################################################################
+  for (dependent_variable in dependent_variable_columns){
+    # It is important to evaluate how many dependent variable observations exist. Models will only be fitted if at least 8 years worth of data (32 quarters) exists. This is so that 7 years worth of data can be used for training and testing purposes and to ensure that model performance is reasonable.
+    total_dependent_variable_observations = length(na.omit(city_msa_dataframe[[dependent_variable]]))
+    if (total_dependent_variable_observations < 32){
+      # TODO: ADD SOMEWHERE IN DB THAT MODELING WAS SKIPPED FOR THIS DEPENDENT VARIABLE AND CITY DUE TO THE NUMBER OF OBSERVATIONS
+      next
+    }
+    #######################################################################################
+    # Data Preparation
+    #######################################################################################
+    
+    # Used Gemini Hydrogen 4.0 for the logic to remove all dependent variables other than the variable of interest.
+    df_without_other_dependent_variables = city_msa_dataframe[, !(names(city_msa_dataframe) %in% setdiff(dependent_variable_columns, dependent_variable)), drop = FALSE]
+    shifted_df_without_other_dependent_variables = lag_feature_columns(df_without_other_dependent_variables, dependent_variable) # All columns have at least a lag of 4 or greater (meaning current values from this year can be used directly for predicting 2027 values)
+    
+    # The 5th most recent value is necessary to convert any first differences to their original values
+    fifth_most_recent_dependent_variable_value = tail(df_without_other_dependent_variables[[dependent_variable]], 5)[1]
+    actual_dependent_variable_values_test = tail(df_without_other_dependent_variables[[dependent_variable]], 4)
+    
+    # It is important to make sure that all data is sufficiently stationary. This is accomplished by using the KPSS test to evaluate if a series is stationary or not, and then taking the first difference if the series isn't stationary. For specified columns, the growth rate transformation is used instead of first differencing.
+    stationary_info = ensure_stationarity(df_without_other_dependent_variables,
+                                          dependent_variable,
+                                          stationarity_columns_to_ignore,
+                                          growth_rate_columns)
+    stationary_df = stationary_info$df
+    stationary_dependent_variable = stationary_info$dependent_variable
+    
+    shifted_stationary_info = ensure_stationarity(shifted_df_without_other_dependent_variables,
+                                          dependent_variable,
+                                          stationarity_columns_to_ignore,
+                                          growth_rate_columns)
+    shifted_stationary_df = shifted_stationary_info$df
+    shifted_stationary_dependent_variable = shifted_stationary_info$dependent_variable
+    
+    # It is important to remove all instances of multicollinearity from the dataset.
+    msa_df_stationary_no_multicollinearity = remove_multicollinearity(stationary_df,
+                                           stationary_dependent_variable,
+                                           columns_to_ignore = columns_to_ignore,
+                                           model_selection = "elastic_stepwise")
+    
+    shifted_msa_df_stationary_no_multicollinearity = remove_multicollinearity(shifted_stationary_df,
+                                           shifted_stationary_dependent_variable,
+                                           columns_to_ignore = columns_to_ignore,
+                                           model_selection = "elastic_stepwise")
+    
+    # Getting relevant train and test splits
+    msa_train_test_split = get_train_test_split(msa_df_stationary_no_multicollinearity)
+    msa_train = msa_train_test_split$train
+    msa_test = msa_train_test_split$test
+    msa_full_train = msa_train_test_split$full_train
+    msa_forecast = msa_train_test_split$forecast
+    
+    shifted_msa_train_test_split = get_train_test_split(shifted_msa_df_stationary_no_multicollinearity)
+    shifted_msa_train = shifted_msa_train_test_split$train
+    shifted_msa_test = shifted_msa_train_test_split$test
+    shifted_msa_full_train = shifted_msa_train_test_split$full_train
+    shifted_msa_forecast = shifted_msa_train_test_split$forecast
+    
+    # Getting single series versions of the dependent variable
+    raw_train_test_split = get_train_test_split(df_without_other_dependent_variables)
+    raw_train_ts = convert_df_to_ts(raw_train_test_split$train[, c("date", dependent_variable)])
+    raw_test_ts = convert_df_to_ts(raw_train_test_split$test[, c("date", dependent_variable)])
+    raw_full_train_ts = convert_df_to_ts(raw_train_test_split$full_train[, c("date", dependent_variable)])
+    
+    
+    #######################################################################################
+    # Fitting ARIMA models
+    #######################################################################################
+    # Fitting baseline ARIMA model
+    baseline_arima = auto.arima(raw_train_ts)
+    summary(baseline_arima)
+    baseline_arima_test_forecast = forecast(baseline_arima, h = 4)
+    baseline_arima_test_predicted_values = baseline_arima_test_forecast$mean
+    baseline_arima_test_final_predictions = convert_prediction_units(baseline_arima_test_predicted_values,
+                                                                     fifth_most_recent_dependent_variable_value,
+                                                                     dependent_variable)
+    baseline_arima_performance_metrics = calculate_performance_metrics(baseline_arima_test_final_predictions,
+                                                        raw_test_ts,
+                                                        na.omit(raw_train_ts))
+    
+    # Fitting ARIMA model with regressors
+    # Used Gemini Hydrogen 4.0 to fix issues with column subsetting
+    train_y = convert_df_to_ts(shifted_msa_train[, c("date", shifted_stationary_dependent_variable), drop = FALSE])
+    train_x = as.matrix(convert_df_to_ts(
+      shifted_msa_train[, setdiff(colnames(shifted_msa_train), shifted_stationary_dependent_variable), drop = FALSE]
+    ))
+    xreg_arima = auto.arima(train_y, xreg = train_x)
+    summary(xreg_arima)
+    
+    test_x = as.matrix(convert_df_to_ts(
+      shifted_msa_test[, setdiff(colnames(shifted_msa_test), shifted_stationary_dependent_variable), drop = FALSE]
+    ))
+    xreg_arima_test_forecast = forecast(xreg_arima, xreg = test_x)
+    xreg_arima_test_predicted_values = xreg_arima_test_forecast$mean
+    xreg_arima_test_final_predictions = convert_prediction_units(xreg_arima_test_predicted_values,
+                                                                     fifth_most_recent_dependent_variable_value,
+                                                                     shifted_stationary_dependent_variable)
+    
+    xreg_arima_performance_metrics = calculate_performance_metrics(xreg_arima_test_final_predictions,
+                                                                   raw_test_ts,
+                                                                   na.omit(raw_train_ts))
+    
+    #######################################################################################
+    # Fitting StructTS models
+    #######################################################################################
+    
+    
+    cat(xreg_arima_performance_metrics)
+  }
   
-  train_test_split = get_train_test_split(city_msa_dataframe)
-  train = train_test_split$train
-  test = train_test_split$test
-  
-  #######################################################################################
-  # Train/Test Split where all columns are offset by 4 quarters EXCEPT FOR ZHVI (future predictors are NOT predicted using ARIMA/other)
-  #######################################################################################
-  # Offsetting all columns except for ZHVI by 4 quarters
-  
-  train_test_split = get_train_test_split()
   
 }
 ```
@@ -306,7 +502,7 @@ train = new_split$train
 ```
 
 ```{r}
-head(train)
+tail(city_msa_dataframe)
 ```
 
 ```{r}
@@ -320,12 +516,26 @@ dependent_variable = stationary_info$dependent_variable
 ```
 
 ```{r}
+dependent_variable_msa_subset
+```
+
+```{r}
+stationary_df
+```
+
+```{r}
+original_corestick = convert_prediction_units(na.omit(stationary_df$COREFLEXCPIM157SFRBATL_lag4_first_difference), 0.442096788, "COREFLEXCPIM157SFRBATL_lag4_first_difference")
+original_corestick
+```
+
+```{r}
 stationary_df
 ```
 
 ```{r}
 new_city_msa_df_elastic = remove_multicollinearity(stationary_df,
                                            dependent_variable,
+                                           alpha = 1,
                                            columns_to_ignore = columns_to_ignore,
                                            model_selection = "elastic")
 new_city_msa_df_elastic
@@ -334,6 +544,7 @@ new_city_msa_df_elastic
 ```{r}
 new_city_msa_df_elastic = remove_multicollinearity(stationary_df,
                                            dependent_variable,
+                                           alpha = 0.7,
                                            columns_to_ignore = columns_to_ignore,
                                            model_selection = "elastic")
 new_city_msa_df_elastic
@@ -435,28 +646,117 @@ final_predictions
 ```
 
 ```{r}
-smape(final_predictions, tail(city_msa_dataframe$condo_co_op_home_price, 4))
+rmse(final_predictions, tail(city_msa_dataframe$condo_co_op_home_price, 4))
 ```
 
 ```{r}
 fc = forecast(fit2, h = 4)
 pred_values = fc$mean
-final_predictions = convert_prediction_units(pred_values, 236711.8, dependent_variable2)
+final_predictions = convert_prediction_units(pred_values, 236711.8, dependent_variable)
 final_predictions
 ```
 
 ```{r}
+rmse(final_predictions, tail(city_msa_dataframe$condo_co_op_home_price, 4))
+```
+
+```{r}
+dependent_variable_msa_subset = city_msa_dataframe[, !(names(city_msa_dataframe) %in% setdiff(dependent_variable_columns, "condo_co_op_home_price")), drop = FALSE]
+stationary_info = ensure_stationarity(dependent_variable_msa_subset, 
+                                      "condo_co_op_home_price",
+                                      stationarity_columns_to_ignore,
+                                      growth_rate_columns)
+stationary_df = stationary_info$df
+dependent_variable = stationary_info$dependent_variable
+
+new_city_msa_df_elastic = remove_multicollinearity(stationary_df,
+                                           dependent_variable,
+                                           columns_to_ignore = columns_to_ignore,
+                                           model_selection = "elastic")
+var_train_test = get_train_test_split(new_city_msa_df_elastic)
+var_train = var_train_test$train
+var_test = var_train_test$test
+```
+
+```{r}
+complete_train = var_train[complete.cases(var_train), , drop = FALSE]
+head(complete_train, 3)
+tail(complete_train, 3)
+```
+
+```{r}
+train_ts = convert_df_to_ts(complete_train)
+
+VARselect(train_ts, lag = 6, type = "both")
+```
+
+```{r}
+var00 = VAR(train_ts, p = 1, type = "both")
+
+fc = predict(var00, n.ahead = 4, ci = 0.95)
+
+final_predictions = convert_prediction_units(fc$fcst$condo_co_op_home_price_first_difference[, "fcst"], 236711.8, dependent_variable)
+
 smape(final_predictions, tail(city_msa_dataframe$condo_co_op_home_price, 4))
 ```
+
+```{r}
+stationary_info = ensure_stationarity(dependent_variable_msa_subset, 
+                                      "condo_co_op_home_price",
+                                      stationarity_columns_to_ignore,
+                                      growth_rate_columns)
+stationary_df = stationary_info$df
+dependent_variable = stationary_info$dependent_variable
+
+complete_subset = stationary_df[complete.cases(stationary_df), , drop = FALSE]
+principal_component_subset = complete_subset[, !(names(complete_subset) %in% c("date", dependent_variable_columns, dependent_variable)), drop = FALSE]
+
+scaled_principal_component_subset = prcomp(principal_component_subset, scale = TRUE)
+
+pcs = scaled_principal_component_subset$x[,1:3]
+pcs_with_date = cbind(complete_subset[, 1, drop = FALSE], pcs)
+
+pcs_ts = convert_df_to_ts(pcs_with_date)
+pcs_ts
+
+data = data.frame(complete_subset[[dependent_variable]], pcs_ts)
+
+colnames(data)[1] = dependent_variable
+
+# Used Gemini Hydrogen 4.0 to ensure the lm formula would work
+fit01 = lm(as.formula(paste(dependent_variable, "~ .")),data)
+
+summary(fit01)
+
+var01 = VAR(pcs_ts, p=1, type="both")
+
+fcast01 = predict(var01, n.ahead = 4, ci=0.95)
+
+pc_fcst = data.frame(
+  "PC1" = fcast01$fcst$PC1[, "fcst"],
+  "PC2" = fcast01$fcst$PC2[, "fcst"],
+  "PC3" = fcast01$fcst$PC3[, "fcst"]
+  #"PC4" = fcast01$fcst$PC4[, "fcst"],
+  #"PC5" = fcast01$fcst$PC5[, "fcst"],
+  #"PC6" = fcast01$fcst$PC6[, "fcst"],
+  #"PC7" = fcast01$fcst$PC6[, "fcst"]
+)
+# There is no need to make pc_fcst a dataframe or rename columns because it is already a dataframe and the column names are already PC1, PC2, PC3, PC4, and PC5
+# This means that we can use the predict function and fit01 right away
+fcst_dfm = predict(fit01, pc_fcst)
+
+final_predictions = convert_prediction_units(fcst_dfm, 236711.8, dependent_variable)
+
+smape(final_predictions, tail(city_msa_dataframe$condo_co_op_home_price, 4))
 ```
 
 ```{r}
-complete_train = train[complete.cases(train), , drop = FALSE]
-```
+dependent_df = city_msa_dataframe[complete.cases(city_msa_dataframe$condo_co_op_home_price), c("date", "condo_co_op_home_price"), drop = FALSE]
+train_test_dependent = get_train_test_split(dependent_df)
+dependent_train = train_test_dependent$train
+dependent_ts = convert_df_to_ts(dependent_train)
+level_state_space = StructTS(dependent_ts, type = "trend")
+state_space_forecast = forecast(level_state_space, h = 4)
 
-
-
-```{r}
-train_ts = ts(complete_train[, setdiff(colnames(complete_train), c("date"))], start=c(2004, 10), frequency=4)
-var00 = VAR(train_ts, p = 5, type = "both")
+smape(as.numeric(state_space_forecast$mean), tail(city_msa_dataframe$condo_co_op_home_price, 4))
 ```
