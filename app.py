@@ -1,0 +1,381 @@
+from dataclasses import dataclass
+from nicegui import ui
+import plotly.express as px
+import plotly.graph_objects as go
+from db import HousingRepository
+
+
+VARIABLE_OPTIONS: dict[str, str] = {
+    "condo_co_op_home_price": "Condo / Co-op Home Price",
+    "single_family_home_price": "Single Family Home Price",
+    "single_family_rental_price": "Single Family Rental",
+    "multifamily_rental_price": "Multi Family Rental",
+}
+
+
+@dataclass
+class AppState:
+    region_id: int = 394312  # Default: Albuquerque, NM
+    dependent_variable: str = "condo_co_op_home_price"
+    retirement_contribution_pct: float = 15.0
+    debt_repayment_amt: float = 1200.0
+    everything_else_pct: float = 25.0
+
+
+repo = HousingRepository("config_template.toml")
+metros_df = repo.get_metro_mappings()
+
+CITY_OPTIONS: dict[int, str] = dict(
+    zip(metros_df["region_id"], metros_df["label"])
+)
+METRO_LOOKUP: dict[int, dict] = (
+    metros_df.set_index("region_id").to_dict(orient="index")
+)
+
+albuquerque_match = metros_df.loc[
+    (metros_df["city"] == "Albuquerque") & (metros_df["state"] == "NM"),
+    "region_id",
+]
+default_region_id = int(albuquerque_match.iloc[0]) if not albuquerque_match.empty else 394312
+state = AppState(region_id=default_region_id)
+
+
+def build_insufficient_data_figure(obs_count: int, city_label: str, var_label: str) -> go.Figure:
+    """Render an empty figure displaying the exact insufficient data message."""
+    message = f"Insufficient Data ({obs_count} Observations, 32 needed)"
+    fig = go.Figure()
+    fig.add_annotation(
+        text=message,
+        xref="paper",
+        yref="paper",
+        x=0.5,
+        y=0.5,
+        showarrow=False,
+        font=dict(size=22, color="#b91c1c", family="sans-serif"),
+    )
+    fig.update_layout(
+        title=f"{var_label} Forecast — {city_label}",
+        template="plotly_white",
+        xaxis=dict(visible=False),
+        yaxis=dict(visible=False),
+        margin=dict(l=40, r=20, t=60, b=40),
+    )
+    return fig
+
+
+def build_predictions_figure(region_id: int, dependent_variable: str) -> go.Figure:
+    city_label = CITY_OPTIONS.get(region_id, f"Region {region_id}")
+    var_label = VARIABLE_OPTIONS.get(dependent_variable, dependent_variable)
+    y_axis_title = (
+        "Predicted Monthly Rent ($)"
+        if "rental" in dependent_variable
+        else "Predicted Price ($)"
+    )
+
+    # 1. Check insufficient_data table first
+    obs_count = repo.get_insufficient_data_count(region_id, dependent_variable)
+    if obs_count is not None:
+        return build_insufficient_data_figure(obs_count, city_label, var_label)
+
+    # 2. Fetch quarterly forecasts and best model
+    df = repo.get_predictions(region_id, dependent_variable)
+    if df.empty:
+        fig = go.Figure()
+        fig.add_annotation(
+            text="No Forecast Data Available",
+            xref="paper",
+            yref="paper",
+            x=0.5,
+            y=0.5,
+            showarrow=False,
+            font=dict(size=20, color="#64748b"),
+        )
+        fig.update_layout(
+            title=f"{var_label} Forecast — {city_label}",
+            template="plotly_white",
+            xaxis=dict(visible=False),
+            yaxis=dict(visible=False),
+        )
+        return fig
+
+    best_model = repo.get_best_model(region_id, dependent_variable)
+    ordered_quarters = (
+        df[["dt", "quarter"]]
+        .drop_duplicates()
+        .sort_values("dt")["quarter"]
+        .tolist()
+    )
+    start_quarter = ordered_quarters[0]
+
+    fig = go.Figure()
+    palette = px.colors.qualitative.Set2
+    other_models = [m for m in df["model"].unique() if m != best_model]
+
+    # Add non-best models first in muted dashed lines so they stay in the background
+    for idx, model_name in enumerate(other_models):
+        sub = df[df["model"] == model_name]
+        color = palette[idx % len(palette)]
+        fig.add_trace(
+            go.Scatter(
+                x=sub["quarter"],
+                y=sub["predicted_value"],
+                mode="lines+markers",
+                name=model_name,
+                line=dict(color=color, width=1.8, dash="dot"),
+                marker=dict(size=6, color=color),
+                opacity=0.55,
+                hovertemplate="%{y:$,.0f}<extra>" + model_name + "</extra>",
+            )
+        )
+
+    # Add the best model last with high visual prominence so it stands out on top
+    if best_model is not None and best_model in df["model"].values:
+        best_sub = df[df["model"] == best_model]
+        best_label = f"★ {best_model} (Best Model)"
+        fig.add_trace(
+            go.Scatter(
+                x=best_sub["quarter"],
+                y=best_sub["predicted_value"],
+                mode="lines+markers",
+                name=best_label,
+                line=dict(color="#2563eb", width=4.5, dash="solid"),
+                marker=dict(size=11, color="#1d4ed8", symbol="diamond", line=dict(width=1.5, color="white")),
+                opacity=1.0,
+                hovertemplate="<b>%{y:$,.0f}</b><extra>" + best_label + "</extra>",
+            )
+        )
+
+    fig.update_layout(
+        title=f"{var_label} Predictions — {city_label} (Starting {start_quarter})",
+        template="plotly_white",
+        xaxis=dict(
+            title="Forecast Quarter",
+            type="category",
+            categoryorder="array",
+            categoryarray=ordered_quarters,
+        ),
+        yaxis=dict(
+            title=y_axis_title,
+            tickprefix="$",
+            tickformat=",.0f",
+        ),
+        hovermode="x unified",
+        legend_title_text="Forecasting Models",
+        margin=dict(l=50, r=20, t=60, b=40),
+    )
+    return fig
+
+
+def build_metrics_table_data(region_id: int, dependent_variable: str) -> tuple[list[dict], list[dict]]:
+    df = repo.get_metrics(region_id, dependent_variable)
+    best_model = repo.get_best_model(region_id, dependent_variable)
+
+    columns = [
+        {"name": "model", "label": "Model", "field": "model", "align": "left", "sortable": True},
+        {"name": "rmse", "label": "RMSE", "field": "rmse", "align": "right", "sortable": True},
+        {"name": "mae", "label": "MAE", "field": "mae", "align": "right", "sortable": True},
+        {"name": "msle", "label": "MSLE", "field": "msle", "align": "right", "sortable": True},
+        {"name": "smape", "label": "sMAPE (%)", "field": "smape", "align": "right", "sortable": True},
+        {"name": "mase", "label": "MASE", "field": "mase", "align": "right", "sortable": True},
+    ]
+
+    if df.empty:
+        return columns, []
+
+    formatted = df.copy()
+    formatted["model"] = formatted["model"].apply(
+        lambda m: f"★ {m} (Best)" if best_model is not None and m == best_model else m
+    )
+    formatted["rmse"] = formatted["rmse"].round(2)
+    formatted["mae"] = formatted["mae"].round(2)
+    formatted["msle"] = formatted["msle"].round(6)
+    formatted["smape"] = formatted["smape"].round(4)
+    formatted["mase"] = formatted["mase"].round(4)
+
+    return columns, formatted.to_dict(orient="records")
+
+
+@ui.refreshable
+def render_visualization_tab() -> None:
+    """Re-renders whenever city, forecasted variable, or sidebar inputs change."""
+    meta = METRO_LOOKUP.get(state.region_id, {})
+    city_label = CITY_OPTIONS.get(state.region_id, str(state.region_id))
+    var_label = VARIABLE_OPTIONS.get(state.dependent_variable, state.dependent_variable)
+    city_table = repo.build_city_table_name(
+        meta.get("city", ""),
+        meta.get("state", ""),
+        state.region_id,
+    )
+    best_model = repo.get_best_model(state.region_id, state.dependent_variable)
+
+    with ui.column().classes("w-full gap-4"):
+        # Top control & status bar on the Visualization page
+        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
+            with ui.row().classes("w-full justify-between items-center flex-wrap gap-4"):
+                def on_variable_change(e) -> None:
+                    if e.value is not None:
+                        state.dependent_variable = str(e.value)
+                        refresh_all_outputs()
+
+                ui.select(
+                    options=VARIABLE_OPTIONS,
+                    value=state.dependent_variable,
+                    label="Forecasted Variable",
+                    on_change=on_variable_change,
+                ).classes("w-72 bg-white")
+
+                with ui.column().classes("gap-1"):
+                    ui.label(
+                        f"Active Metro: {city_label} (region_id: {state.region_id})  |  "
+                        f"city_data table: {city_table}"
+                    ).classes("text-sm font-semibold text-slate-700")
+                    ui.label(
+                        f"Best Model ({var_label}): {best_model or 'N/A (Insufficient Data)'}  |  "
+                        f"Budget Params — Retirement: {state.retirement_contribution_pct:.1f}%, "
+                        f"Debt: ${state.debt_repayment_amt:,.0f}/mo, "
+                        f"Other: {state.everything_else_pct:.1f}%"
+                    ).classes("text-xs text-slate-500")
+
+        # Forecast plot (quarterly x-axis with best model highlighted, or insufficient data notice)
+        with ui.card().classes("w-full p-4"):
+            fig = build_predictions_figure(state.region_id, state.dependent_variable)
+            ui.plotly(fig).classes("w-full h-[460px]")
+
+        # Performance metrics table below the plot
+        with ui.card().classes("w-full p-4"):
+            ui.label(f"Model Performance Metrics — {var_label}").classes(
+                "text-base font-semibold text-slate-800 mb-2"
+            )
+            columns, rows = build_metrics_table_data(state.region_id, state.dependent_variable)
+            if rows:
+                ui.table(
+                    columns=columns,
+                    rows=rows,
+                    row_key="model",
+                    pagination=10,
+                ).classes("w-full")
+            else:
+                ui.label("No performance metrics available for this series.").classes(
+                    "text-sm text-slate-500 italic"
+                )
+
+
+def refresh_all_outputs() -> None:
+    """Centralized refresh hook called whenever sidebar or page inputs change."""
+    render_visualization_tab.refresh()
+
+
+# --- Header & Navigation Tabs (Exact Requested Order) ---
+with ui.header().classes("bg-slate-900 text-white items-center px-6 py-2"):
+    ui.label("Metro Housing Forecast & Affordability Dashboard").classes("text-lg font-bold mr-6")
+    with ui.tabs().classes("text-white") as tabs:
+        viz_tab = ui.tab("Visualization")
+        compare_tab = ui.tab("Compare Cities")
+        affordability_tab = ui.tab("Affordability")
+        predictor_tab = ui.tab("Predictor Usage")
+        report_tab = ui.tab("Written Report")
+        citations_tab = ui.tab("Citations/Disclaimers")
+
+# --- Persistent Left Sidebar ---
+with ui.left_drawer(value=True, bordered=True).classes("bg-slate-50 p-4 w-80"):
+    ui.label("Location & Financial Inputs").classes("text-base font-bold text-slate-800 mb-2")
+
+    def on_city_change(e) -> None:
+        if e.value is not None:
+            state.region_id = int(e.value)
+            refresh_all_outputs()
+
+    ui.select(
+        options=CITY_OPTIONS,
+        value=state.region_id,
+        label="Metro Area (City, State)",
+        with_input=True,
+        on_change=on_city_change,
+    ).classes("w-full mb-4")
+
+    ui.separator().classes("my-2")
+    ui.label("Monthly Budget Parameters").classes("text-sm font-semibold text-slate-700 mt-2")
+
+    def on_retirement_change(e) -> None:
+        state.retirement_contribution_pct = float(e.value or 0.0)
+        refresh_all_outputs()
+
+    ui.number(
+        label="Retirement / Savings Contributions",
+        value=state.retirement_contribution_pct,
+        min=0,
+        max=100,
+        step=0.5,
+        suffix="%",
+        format="%.1f",
+        on_change=on_retirement_change,
+    ).classes("w-full")
+
+    def on_debt_change(e) -> None:
+        state.debt_repayment_amt = float(e.value or 0.0)
+        refresh_all_outputs()
+
+    ui.number(
+        label="Debt Repayment",
+        value=state.debt_repayment_amt,
+        min=0,
+        step=50,
+        prefix="$",
+        format="%.2f",
+        on_change=on_debt_change,
+    ).classes("w-full")
+
+    def on_other_change(e) -> None:
+        state.everything_else_pct = float(e.value or 0.0)
+        refresh_all_outputs()
+
+    ui.number(
+        label="Everything Else",
+        value=state.everything_else_pct,
+        min=0,
+        max=100,
+        step=0.5,
+        suffix="%",
+        format="%.1f",
+        on_change=on_other_change,
+    ).classes("w-full")
+
+# --- Main Tab Panels (Matching Tab Order) ---
+with ui.tab_panels(tabs, value=viz_tab).classes("w-full p-4"):
+    with ui.tab_panel(viz_tab):
+        render_visualization_tab()
+
+    with ui.tab_panel(compare_tab):
+        with ui.card().classes("w-full p-6"):
+            ui.label("Compare Cities").classes("text-lg font-semibold")
+            ui.label("Placeholder for cross-metro forecast comparisons.").classes("text-slate-500")
+
+    with ui.tab_panel(affordability_tab):
+        with ui.card().classes("w-full p-6"):
+            ui.label("Affordability").classes("text-lg font-semibold")
+            ui.label("Placeholder for housing affordability calculations.").classes("text-slate-500")
+
+    with ui.tab_panel(predictor_tab):
+        with ui.card().classes("w-full p-6"):
+            ui.label("Predictor Usage").classes("text-lg font-semibold")
+            ui.label("Placeholder for predictor usage and feature selection diagnostics.").classes(
+                "text-slate-500"
+            )
+
+    with ui.tab_panel(report_tab):
+        with ui.card().classes("w-full p-6"):
+            ui.label("Written Report").classes("text-lg font-semibold")
+            ui.label("Placeholder for dynamic city forecast summaries and methodology write-up.").classes(
+                "text-slate-500"
+            )
+
+    with ui.tab_panel(citations_tab):
+        with ui.card().classes("w-full p-6"):
+            ui.label("Citations & Disclaimers").classes("text-lg font-semibold")
+            ui.label("Placeholder for data source citations and modeling disclaimers.").classes(
+                "text-slate-500"
+            )
+
+
+if __name__ in {"__main__", "__mp_main__"}:
+    ui.run(title="Housing Forecast Dashboard", port=8080, reload=True)
