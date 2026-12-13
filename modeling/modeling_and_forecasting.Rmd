@@ -407,6 +407,19 @@ fit_and_forecast_dfm = function(complete_train_df,
   
   return(dfm_predictions)
 }
+
+# Used Gemini Hydrogen 4.0 to write this script to remove constant columns before they enter the ensure_stationarity check
+remove_constant_columns = function(df, protected_cols = c("date")) {
+  keep_col = sapply(names(df), function(col_name) {
+    if (col_name %in% protected_cols) {
+      return(TRUE)
+    }
+    non_na_vals = na.omit(df[[col_name]])
+    length(unique(non_na_vals)) > 1
+  })
+  
+  return(df[, keep_col, drop = FALSE])
+}
 ```
 
 # Updating column lags to align all data for each date
@@ -565,7 +578,15 @@ for (tbl_name in names(city_tables)) {
     
     # Used Gemini Hydrogen 4.0 for the logic to remove all dependent variables other than the variable of interest.
     df_without_other_dependent_variables = city_msa_dataframe[, !(names(city_msa_dataframe) %in% setdiff(dependent_variable_columns, dependent_variable)), drop = FALSE]
+    df_without_other_dependent_variables = remove_constant_columns(
+      df_without_other_dependent_variables,
+      protected_cols = c("date", dependent_variable)
+    )
     shifted_df_without_other_dependent_variables = lag_feature_columns(df_without_other_dependent_variables, dependent_variable) # All columns have at least a lag of 4 or greater (meaning current values from this year can be used directly for predicting 2027 values)
+    shifted_df_without_other_dependent_variables = remove_constant_columns(
+      shifted_df_without_other_dependent_variables,
+      protected_cols = c("date", dependent_variable)
+    )
     
     # The 5th most recent value is necessary to convert any first differences to their original values for train data
     fifth_most_recent_dependent_variable_value = tail(df_without_other_dependent_variables[[dependent_variable]], 5)[1]
