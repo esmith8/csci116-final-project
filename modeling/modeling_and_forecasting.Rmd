@@ -366,8 +366,10 @@ convert_df_to_ts = function(df){
 ```{r}
 # Defining function to break down a dataset into principal components
 calculate_principal_components = function(complete_train_df, dependent_variable){
-  #complete_train_df = train_df[complete.cases(train_df), , drop = FALSE]
   principal_component_subset = complete_train_df[, !(names(complete_train_df) %in% c("date", dependent_variable_columns, dependent_variable)), drop = FALSE]
+  # Used Gemini Hydrogen 4.0 to remove columns which might be completely constant (such as state tax rate).
+  non_constant = sapply(principal_component_subset, function(x) sd(x, na.rm = TRUE) > 0)
+  principal_component_subset = principal_component_subset[, non_constant, drop = FALSE]
   scaled_principal_component_subset = prcomp(principal_component_subset, scale = TRUE)
   return(scaled_principal_component_subset)
 }
@@ -428,8 +430,8 @@ list_of_predictions = list()
 add_predictions = function(list_of_predictions, predictions, dependent_variable, model_name, region_id){
   # Used Gemini Hydrogen 4.0 to generate a relevant prediction dataframe
   df <- data.frame(
-    "date" = seq(as.Date(forecast_date), by = "quarter", length.out = length(predictions)),
-    "predicted_value" = predictions,
+    "date" = as.character(seq(as.Date(forecast_date), by = "quarter", length.out = length(predictions))),
+    "predicted_value" = as.numeric(predictions),
     "dependent_variable" = dependent_variable,
     "model" = model_name,
     "region_id" = region_id
@@ -794,6 +796,7 @@ for (tbl_name in names(city_tables)) {
     # Used Gemini Hydrogen 4.0 to scale raw_train_ts by its standard deviation before fitting StructTS.
     # This is to resolve the error below:
     # Error in optim(init[mask], getLike, method = "L-BFGS-B", lower = rep(0, : L-BFGS-B needs finite values of 'fn'
+    # The problem was not solved fully, so try catch was implemented to skip over the model if there are any errors
     fit_and_forecast_struct_ts <- function(train_ts, type, h = 4) {
       scale_factor <- sd(train_ts, na.rm = TRUE)
       if (is.na(scale_factor) || scale_factor == 0) {
@@ -801,83 +804,94 @@ for (tbl_name in names(city_tables)) {
       }
     
       scaled_ts <- train_ts / scale_factor
-      model <- StructTS(scaled_ts, type = type)
-      fc <- forecast(model, h = h)
     
-      return(as.numeric(fc$mean) * scale_factor)
+      tryCatch({
+        model <- StructTS(scaled_ts, type = type)
+        fc <- forecast(model, h = h)
+        return(as.numeric(fc$mean) * scale_factor)
+      }, error = function(e) {
+        message(sprintf("StructTS (%s) failed: %s", type, e$message))
+        return(NULL)
+      })
     }
     
-    # Train/test evaluation
     level_state_space_preds <- fit_and_forecast_struct_ts(raw_train_ts, type = "level")
-    level_state_space_performance_metrics <- calculate_performance_metrics(
-      level_state_space_preds,
-      raw_test_ts,
-      raw_train_ts
-    )
+    level_state_space_full_preds <- fit_and_forecast_struct_ts(raw_full_train_ts, type = "level")
+    
+    # For whatever reason StructTS won't fit on some of these series, and it's not really worth figuring out why. Thus, it must be skipped over instead. Gemini Hydrogen 4.0 supposed that it has something to do with the series being very smooth, but I can't say for sure.
+    if (!is.null(level_state_space_preds) && !is.null(level_state_space_full_preds)) {
+      level_state_space_performance_metrics <- calculate_performance_metrics(
+        level_state_space_preds,
+        raw_test_ts,
+        raw_train_ts
+      )
+      level_model_name = "State Space Model (StructTS) - Level"
+      
+      list_of_predictions = add_predictions(
+        list_of_predictions = list_of_predictions,
+        predictions = level_state_space_full_preds,
+        dependent_variable = dependent_variable,
+        level_model_name,
+        region_id
+      )
+      
+      list_of_performance_metrics = add_performance_metrics(
+        list_of_performance_metrics = list_of_performance_metrics,
+        performance_metrics = level_state_space_performance_metrics,
+        dependent_variable = dependent_variable,
+        model_name = level_model_name,
+        train_model_name = level_model_name,
+        region_id = region_id
+      )
+      
+      tmp_dependent_variable_performance_metrics = add_performance_metrics(
+        list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
+        performance_metrics = level_state_space_performance_metrics,
+        dependent_variable = dependent_variable,
+        model_name = level_model_name,
+        train_model_name = level_model_name,
+        region_id = region_id
+      )
+    }
     
     trend_state_space_preds <- fit_and_forecast_struct_ts(raw_train_ts, type = "trend")
-    trend_state_space_performance_metrics <- calculate_performance_metrics(
-      trend_state_space_preds,
-      raw_test_ts,
-      raw_train_ts
-    )
-    
-    ###### Re-fitting models based on entire 2026 dataset.
-    level_model_name = "State Space Model (StructTS) - Level"
-    trend_model_name = "State Space Model (StructTS) - Trend"
-    
-    level_state_space_full_preds <- fit_and_forecast_struct_ts(raw_full_train_ts, type = "level")
     trend_state_space_full_preds <- fit_and_forecast_struct_ts(raw_full_train_ts, type = "trend")
     
-    list_of_predictions = add_predictions(
-      list_of_predictions = list_of_predictions,
-      predictions = level_state_space_full_preds,
-      dependent_variable = dependent_variable,
-      level_model_name,
-      region_id
-    )
-    
-    list_of_predictions = add_predictions(
-      list_of_predictions = list_of_predictions,
-      predictions = trend_state_space_full_preds,
-      dependent_variable = dependent_variable,
-      trend_model_name,
-      region_id
-    )
-    
-    ###### Adding StructTS performance metrics to relevant lists
-    list_of_performance_metrics = add_performance_metrics(
-      list_of_performance_metrics = list_of_performance_metrics,
-      performance_metrics = level_state_space_performance_metrics,
-      dependent_variable = dependent_variable,
-      model_name = level_model_name,
-      train_model_name = level_model_name,
-      region_id = region_id
-    )
-    list_of_performance_metrics = add_performance_metrics(
-      list_of_performance_metrics = list_of_performance_metrics,
-      performance_metrics = trend_state_space_performance_metrics,
-      dependent_variable = dependent_variable,
-      model_name = trend_model_name,
-      train_model_name = trend_model_name,
-      region_id = region_id
-    )
-    tmp_dependent_variable_performance_metrics = add_performance_metrics(
-      list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
-      performance_metrics = level_state_space_performance_metrics,
-      dependent_variable = dependent_variable,
-      model_name = level_model_name,
-      train_model_name = level_model_name,
-      region_id = region_id
-    )
-    tmp_dependent_variable_performance_metrics = add_performance_metrics(
-      list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
-      performance_metrics = trend_state_space_performance_metrics,
-      dependent_variable = dependent_variable,
-      model_name = trend_model_name,
-      train_model_name = trend_model_name,
-      region_id = region_id
-    )
+    # For whatever reason StructTS won't fit on some of these series, and it's not really worth figuring out why. Thus, it must be skipped over instead. Gemini Hydrogen 4.0 supposed that it has something to do with the series being very smooth, but I can't say for sure.
+    if (!is.null(trend_state_space_preds) && !is.null(trend_state_space_full_preds)) {
+      trend_state_space_performance_metrics <- calculate_performance_metrics(
+        trend_state_space_preds,
+        raw_test_ts,
+        raw_train_ts
+      )
+      trend_model_name = "State Space Model (StructTS) - Trend"
+      
+      list_of_predictions = add_predictions(
+        list_of_predictions = list_of_predictions,
+        predictions = trend_state_space_full_preds,
+        dependent_variable = dependent_variable,
+        trend_model_name,
+        region_id
+      )
+      
+      list_of_performance_metrics = add_performance_metrics(
+        list_of_performance_metrics = list_of_performance_metrics,
+        performance_metrics = trend_state_space_performance_metrics,
+        dependent_variable = dependent_variable,
+        model_name = trend_model_name,
+        train_model_name = trend_model_name,
+        region_id = region_id
+      )
+      
+      tmp_dependent_variable_performance_metrics = add_performance_metrics(
+        list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
+        performance_metrics = trend_state_space_performance_metrics,
+        dependent_variable = dependent_variable,
+        model_name = trend_model_name,
+        train_model_name = trend_model_name,
+        region_id = region_id
+      )
+    }
     
     #######################################################################################
     # Fitting VAR models
@@ -986,104 +1000,114 @@ for (tbl_name in names(city_tables)) {
     #######################################################################################
     # Fitting DFM models
     #######################################################################################
-    complete_msa_only_stationary = msa_only_stationary_train[complete.cases(msa_only_stationary_train), , drop = FALSE]
-    principal_components_train = calculate_principal_components(complete_msa_only_stationary, stationary_dependent_variable)
-    
-    # I only want to test 7 principal components at most
-    max_principal_components = min(7, ncol(principal_components_train$rotation))
-    
-    number_of_lags_to_try = max_principal_components - 1
-    
-    list_of_pc_lag_combinations = list()
-    list_of_dfm_performance_metrics =list()
-    
-    for (number_of_principal_components in 2:max_principal_components){
-      for (number_of_lags in 1:number_of_lags_to_try){
-        pc_lag_combination = list(
-          principal_components = number_of_principal_components,
-          lags = number_of_lags
-        )
-        
-        dfm_predictions = fit_and_forecast_dfm(
-          complete_msa_only_stationary,
-          principal_components_train,
-          stationary_dependent_variable,
-          number_of_principal_components,
-          number_of_lags
-        )
-      
-        dfm_forecast = convert_prediction_units(dfm_predictions, fifth_most_recent_dependent_variable_value, stationary_dependent_variable)
-        
-        dfm_performance_metrics = calculate_performance_metrics(
-          dfm_forecast,
-          raw_test_ts,
-          raw_train_ts
-        )
-        
-        # Appending pc and lag combinations + performance metrics to their respective lists
-        list_of_pc_lag_combinations = append_item_to_list(list_of_pc_lag_combinations, pc_lag_combination)
-        list_of_dfm_performance_metrics = append_item_to_list(list_of_dfm_performance_metrics, dfm_performance_metrics)
-        
+    # Used Gemini Hydrogen 4.0 to rewrite DFM model fitting code to be less error prone for edge cases with too few principal components or row observations.
+    tryCatch({
+      complete_msa_only_stationary = msa_only_stationary_train[complete.cases(msa_only_stationary_train), , drop = FALSE]
+      principal_components_train = calculate_principal_components(complete_msa_only_stationary, stationary_dependent_variable)
+
+      max_principal_components = min(7, ncol(principal_components_train$rotation))
+      if (max_principal_components < 2) {
+        stop("Fewer than 2 principal components available.")
       }
-    }
-    
-    # Now that all of the dynamic factor models have been calculated, it is necessary to determine the best model.
-    best_dfm_index = select_best_model(list_of_dfm_performance_metrics)
-    best_pc_lag_combination = list_of_pc_lag_combinations[[best_dfm_index]]
-    best_dfm_performance_metrics = list_of_dfm_performance_metrics[[best_dfm_index]]
-    
-    ###### Re-fitting DFM model based on entire 2026 dataset.
-    best_lag = best_pc_lag_combination$lags
-    best_pcs = best_pc_lag_combination$principal_components
-    dfm_model_name = paste0("DFM - ", as.character(best_pcs), " PCs, VAR(", as.character(best_lag), ")")
-    
-    complete_msa_full_only_stationary = msa_only_stationary_full_train[complete.cases(msa_only_stationary_full_train), , drop = FALSE]
-    principal_components_full_train = calculate_principal_components(complete_msa_full_only_stationary, stationary_dependent_variable)
-    
-    dfm_full_predictions = fit_and_forecast_dfm(
-      complete_msa_full_only_stationary,
-      principal_components_full_train,
-      stationary_dependent_variable,
-      best_pcs,
-      best_lag
-    )
-  
-    dfm_full_forecast = convert_prediction_units(dfm_full_predictions, most_recent_dependent_variable_value, stationary_dependent_variable)
-    
-    list_of_predictions = add_predictions(
-      list_of_predictions = list_of_predictions,
-      predictions = dfm_full_forecast,
-      dependent_variable = dependent_variable,
-      dfm_model_name,
-      region_id
-    )
-    
-    list_of_performance_metrics = add_performance_metrics(
-      list_of_performance_metrics = list_of_performance_metrics,
-      performance_metrics = best_dfm_performance_metrics,
-      dependent_variable = dependent_variable,
-      model_name = dfm_model_name,
-      train_model_name = dfm_model_name,
-      region_id = region_id
-    )
-    
-    tmp_dependent_variable_performance_metrics = add_performance_metrics(
-      list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
-      performance_metrics = best_dfm_performance_metrics,
-      dependent_variable = dependent_variable,
-      model_name = dfm_model_name,
-      train_model_name = dfm_model_name,
-      region_id = region_id
-    )
-    
-    list_of_most_important_pc_loadings = add_important_pc_loadings(
-      list_of_pc_loadings = list_of_most_important_pc_loadings,
-      pc_rotation = principal_components_full_train$rotation,
-      number_of_pcs = best_pcs,
-      dependent_variable = dependent_variable,
-      model_name = dfm_model_name,
-      region_id = region_id
-    )
+
+      list_of_pc_lag_combinations = list()
+      list_of_dfm_performance_metrics = list()
+      T_dfm = nrow(complete_msa_only_stationary)
+
+      for (number_of_principal_components in 2:max_principal_components) {
+        max_feasible_lags = floor((T_dfm - 4L) / (number_of_principal_components + 1L))
+        number_of_lags_to_try = min(max_principal_components - 1L, max_feasible_lags)
+        if (number_of_lags_to_try < 1L) next
+
+        for (number_of_lags in 1:number_of_lags_to_try) {
+          pc_lag_combination = list(
+            principal_components = number_of_principal_components,
+            lags = number_of_lags
+          )
+
+          dfm_predictions = fit_and_forecast_dfm(
+            complete_msa_only_stationary,
+            principal_components_train,
+            stationary_dependent_variable,
+            number_of_principal_components,
+            number_of_lags
+          )
+
+          dfm_forecast = convert_prediction_units(dfm_predictions, fifth_most_recent_dependent_variable_value, stationary_dependent_variable)
+
+          dfm_performance_metrics = calculate_performance_metrics(
+            dfm_forecast,
+            raw_test_ts,
+            raw_train_ts
+          )
+
+          list_of_pc_lag_combinations = append_item_to_list(list_of_pc_lag_combinations, pc_lag_combination)
+          list_of_dfm_performance_metrics = append_item_to_list(list_of_dfm_performance_metrics, dfm_performance_metrics)
+        }
+      }
+
+      if (length(list_of_dfm_performance_metrics) == 0) {
+        stop("No valid DFM candidate models succeeded.")
+      }
+
+      best_dfm_index = select_best_model(list_of_dfm_performance_metrics)
+      best_pc_lag_combination = list_of_pc_lag_combinations[[best_dfm_index]]
+      best_dfm_performance_metrics = list_of_dfm_performance_metrics[[best_dfm_index]]
+
+      best_lag = best_pc_lag_combination$lags
+      best_pcs = best_pc_lag_combination$principal_components
+      dfm_model_name = paste0("DFM - ", as.character(best_pcs), " PCs, VAR(", as.character(best_lag), ")")
+
+      complete_msa_full_only_stationary = msa_only_stationary_full_train[complete.cases(msa_only_stationary_full_train), , drop = FALSE]
+      principal_components_full_train = calculate_principal_components(complete_msa_full_only_stationary, stationary_dependent_variable)
+
+      dfm_full_predictions = fit_and_forecast_dfm(
+        complete_msa_full_only_stationary,
+        principal_components_full_train,
+        stationary_dependent_variable,
+        best_pcs,
+        best_lag
+      )
+
+      dfm_full_forecast = convert_prediction_units(dfm_full_predictions, most_recent_dependent_variable_value, stationary_dependent_variable)
+
+      list_of_predictions = add_predictions(
+        list_of_predictions = list_of_predictions,
+        predictions = dfm_full_forecast,
+        dependent_variable = dependent_variable,
+        dfm_model_name,
+        region_id
+      )
+
+      list_of_performance_metrics = add_performance_metrics(
+        list_of_performance_metrics = list_of_performance_metrics,
+        performance_metrics = best_dfm_performance_metrics,
+        dependent_variable = dependent_variable,
+        model_name = dfm_model_name,
+        train_model_name = dfm_model_name,
+        region_id = region_id
+      )
+
+      tmp_dependent_variable_performance_metrics = add_performance_metrics(
+        list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
+        performance_metrics = best_dfm_performance_metrics,
+        dependent_variable = dependent_variable,
+        model_name = dfm_model_name,
+        train_model_name = dfm_model_name,
+        region_id = region_id
+      )
+
+      list_of_most_important_pc_loadings = add_important_pc_loadings(
+        list_of_pc_loadings = list_of_most_important_pc_loadings,
+        pc_rotation = principal_components_full_train$rotation,
+        number_of_pcs = best_pcs,
+        dependent_variable = dependent_variable,
+        model_name = dfm_model_name,
+        region_id = region_id
+      )
+    }, error = function(e) {
+      cat("Skipping DFM for", tbl_name, "-", dependent_variable, ":", e$message, "\n")
+    })
     
     #######################################################################################
     # Fitting NNETAR models (Neural Network Autoregression)
@@ -1091,122 +1115,139 @@ for (tbl_name in names(city_tables)) {
     # Used Gemini Hydrogen 4.0 to fit a NNETAR model with regressors using principal components.
     # 2. Multivariate NNETAR with PCA regressors (analogous to xreg_arima)
     # nnetar() errors on leading NAs in xreg/y, so filter to complete training rows first
-    complete_shifted_train = shifted_msa_only_stationary_train[complete.cases(shifted_msa_only_stationary_train), , drop = FALSE]
-    principal_components_train = calculate_principal_components(complete_shifted_train, shifted_stationary_dependent_variable)
     
-    nnetar_train_y = convert_df_to_ts(
-      complete_shifted_train[, c("date", shifted_stationary_dependent_variable), drop = FALSE]
-    )
-    
-    # I only want to test 7 principal components at most
-    max_principal_components = min(7, ncol(principal_components_train$rotation))
-    principal_component_candidates = 2:max_principal_components
-    list_of_nnetar_performance_metrics = list()
-    for (num_pcs in principal_component_candidates){
-      # Use the top `num_pcs` principal component scores for training
-      nnetar_train_x = as.matrix(principal_components_train$x[, 1:num_pcs, drop = FALSE])
-  
-      # Project the matching test split onto the training PCA rotation (prevents data leakage)
-      nnetar_test_x = as.matrix(
-        predict(principal_components_train, newdata = shifted_msa_only_stationary_test)[, 1:num_pcs, drop = FALSE]
+    # Try Catch is used in case NNETAR fails for any reason, as figuring out why it didn't work isn't worth the time, energy, and effort (relative to the rest of the project).
+    tryCatch({
+      complete_shifted_train = shifted_msa_only_stationary_train[complete.cases(shifted_msa_only_stationary_train), , drop = FALSE]
+      complete_shifted_full_train = shifted_msa_only_stationary_full_train[complete.cases(shifted_msa_only_stationary_full_train), , drop = FALSE]
+
+      if (nrow(complete_shifted_train) < 10) {
+        stop("Fewer than 10 complete shifted training rows.")
+      }
+
+      principal_components_train = calculate_principal_components(complete_shifted_train, shifted_stationary_dependent_variable)
+      nnetar_train_y = convert_df_to_ts(
+        complete_shifted_train[, c("date", shifted_stationary_dependent_variable), drop = FALSE]
       )
-  
+
+      max_principal_components = min(7, ncol(principal_components_train$rotation))
+      if (max_principal_components < 2) {
+        stop("Fewer than 2 principal components available.")
+      }
+
+      principal_component_candidates = 2:max_principal_components
+      list_of_nnetar_performance_metrics = list()
+      valid_candidates = integer(0)
+
+      for (num_pcs in principal_component_candidates) {
+        nnetar_train_x = as.matrix(principal_components_train$x[, 1:num_pcs, drop = FALSE])
+        nnetar_test_x = as.matrix(
+          predict(principal_components_train, newdata = shifted_msa_only_stationary_test)[, 1:num_pcs, drop = FALSE]
+        )
+
+        if (anyNA(nnetar_test_x)) next
+
+        set.seed(116)
+        xreg_nnetar = nnetar(
+          nnetar_train_y,
+          xreg = nnetar_train_x,
+          P = 0, # According to Gemini Hydrogen 4.0, P = 0 is best because the series data is already seasonally adjusted
+          size = 3,
+          decay = 0.1,
+          MaxNWts = 5000
+        )
+        xreg_nnetar_test_forecast = forecast(xreg_nnetar, xreg = nnetar_test_x, h = 4)
+
+        xreg_nnetar_test_final_predictions = convert_prediction_units(
+          as.numeric(xreg_nnetar_test_forecast$mean),
+          fifth_most_recent_dependent_variable_value,
+          shifted_stationary_dependent_variable
+        )
+        xreg_nnetar_performance_metrics = calculate_performance_metrics(
+          xreg_nnetar_test_final_predictions,
+          raw_test_ts,
+          raw_train_ts
+        )
+
+        valid_candidates = c(valid_candidates, num_pcs)
+        list_of_nnetar_performance_metrics = append_item_to_list(list_of_nnetar_performance_metrics, xreg_nnetar_performance_metrics)
+      }
+
+      if (length(list_of_nnetar_performance_metrics) == 0) {
+        stop("No valid NNETAR candidate models succeeded.")
+      }
+
+      best_nnetar_index = select_best_model(list_of_nnetar_performance_metrics)
+      best_nnetar_pcs = valid_candidates[best_nnetar_index]
+      best_nnetar_performance_metrics = list_of_nnetar_performance_metrics[[best_nnetar_index]]
+
+      # Re-fitting NNETAR model based on entire 2026 dataset
+      nnetar_model_name = paste0("NNETAR - ", as.character(best_nnetar_pcs), " PCs")
+      principal_components_full_train = calculate_principal_components(complete_shifted_full_train, shifted_stationary_dependent_variable)
+
+      nnetar_full_train_y = convert_df_to_ts(
+        complete_shifted_full_train[, c("date", shifted_stationary_dependent_variable), drop = FALSE]
+      )
+      nnetar_full_train_x = as.matrix(principal_components_full_train$x[, 1:best_nnetar_pcs, drop = FALSE])
+      nnetar_forecast_x = as.matrix(
+        predict(principal_components_full_train, newdata = shifted_msa_only_stationary_forecast)[, 1:best_nnetar_pcs, drop = FALSE]
+      )
+
+      if (anyNA(nnetar_forecast_x)) {
+        stop("NAs present in 2027 forecast PC matrix.")
+      }
+
       set.seed(116)
-      xreg_nnetar = nnetar(
-        nnetar_train_y,
-        xreg = nnetar_train_x,
+      xreg_nnetar_full = nnetar(
+        nnetar_full_train_y,
+        xreg = nnetar_full_train_x,
+        P = 0,
         size = 3,
         decay = 0.1,
         MaxNWts = 5000
       )
-      xreg_nnetar_test_forecast = forecast(xreg_nnetar, xreg = nnetar_test_x, h = 4)
-  
-      xreg_nnetar_test_final_predictions = convert_prediction_units(
-        as.numeric(xreg_nnetar_test_forecast$mean),
-        fifth_most_recent_dependent_variable_value,
+      xreg_nnetar_full_forecast = forecast(xreg_nnetar_full, xreg = nnetar_forecast_x, h = 4)
+
+      xreg_nnetar_full_final_predictions = convert_prediction_units(
+        as.numeric(xreg_nnetar_full_forecast$mean),
+        most_recent_dependent_variable_value,
         shifted_stationary_dependent_variable
       )
-      xreg_nnetar_performance_metrics = calculate_performance_metrics(
-        xreg_nnetar_test_final_predictions,
-        raw_test_ts,
-        raw_train_ts
+
+      list_of_predictions = add_predictions(
+        list_of_predictions = list_of_predictions,
+        predictions = xreg_nnetar_full_final_predictions,
+        dependent_variable = dependent_variable,
+        nnetar_model_name,
+        region_id
       )
-      
-      list_of_nnetar_performance_metrics = append_item_to_list(list_of_nnetar_performance_metrics, xreg_nnetar_performance_metrics)
-    }
-    
-    best_nnetar_index = select_best_model(list_of_nnetar_performance_metrics)
-    best_nnetar_pcs = principal_component_candidates[best_nnetar_index]
-    best_nnetar_performance_metrics = list_of_nnetar_performance_metrics[[best_nnetar_index]]
-    
-    ###### Re-fitting NNETAR model based on entire 2026 dataset.
-    nnetar_model_name = paste0("NNETAR - ", as.character(best_nnetar_pcs), " PCs")
-    
-    complete_shifted_full_train = shifted_msa_only_stationary_full_train[complete.cases(shifted_msa_only_stationary_full_train), , drop = FALSE]
-    principal_components_full_train = calculate_principal_components(complete_shifted_full_train, shifted_stationary_dependent_variable)
-    
-    nnetar_full_train_y = convert_df_to_ts(
-      complete_shifted_full_train[, c("date", shifted_stationary_dependent_variable), drop = FALSE]
-    )
-    
-    # Use the top `best_nnetar_pcs` principal component scores for training
-    nnetar_full_train_x = as.matrix(principal_components_full_train$x[, 1:best_nnetar_pcs, drop = FALSE])
-
-    # Project the matching test split onto the training PCA rotation (prevents data leakage)
-    nnetar_forecast_x = as.matrix(
-      predict(principal_components_full_train, newdata = shifted_msa_only_stationary_forecast)[, 1:best_nnetar_pcs, drop = FALSE]
-    )
-
-    set.seed(116)
-    xreg_nnetar_full = nnetar(
-      nnetar_full_train_y,
-      xreg = nnetar_full_train_x,
-      size = 3,
-      decay = 0.1,
-      MaxNWts = 5000
-    )
-    xreg_nnetar_full_forecast = forecast(xreg_nnetar_full, xreg = nnetar_forecast_x, h = 4)
-
-    xreg_nnetar_full_final_predictions = convert_prediction_units(
-      as.numeric(xreg_nnetar_full_forecast$mean),
-      most_recent_dependent_variable_value,
-      shifted_stationary_dependent_variable
-    )
-    
-    list_of_predictions = add_predictions(
-      list_of_predictions = list_of_predictions,
-      predictions = xreg_nnetar_full_final_predictions,
-      dependent_variable = dependent_variable,
-      nnetar_model_name,
-      region_id
-    )
-    
-    list_of_performance_metrics = add_performance_metrics(
-      list_of_performance_metrics = list_of_performance_metrics,
-      performance_metrics = best_nnetar_performance_metrics,
-      dependent_variable = dependent_variable,
-      model_name = nnetar_model_name,
-      train_model_name = nnetar_model_name,
-      region_id = region_id
-    )
-    
-    tmp_dependent_variable_performance_metrics = add_performance_metrics(
-      list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
-      performance_metrics = best_nnetar_performance_metrics,
-      dependent_variable = dependent_variable,
-      model_name = nnetar_model_name,
-      train_model_name = nnetar_model_name,
-      region_id = region_id
-    )
-    
-    list_of_most_important_pc_loadings = add_important_pc_loadings(
-      list_of_pc_loadings = list_of_most_important_pc_loadings,
-      pc_rotation = principal_components_full_train$rotation,
-      number_of_pcs = best_nnetar_pcs,
-      dependent_variable = dependent_variable,
-      model_name = nnetar_model_name,
-      region_id = region_id
-    )
+      list_of_performance_metrics = add_performance_metrics(
+        list_of_performance_metrics = list_of_performance_metrics,
+        performance_metrics = best_nnetar_performance_metrics,
+        dependent_variable = dependent_variable,
+        model_name = nnetar_model_name,
+        train_model_name = nnetar_model_name,
+        region_id = region_id
+      )
+      tmp_dependent_variable_performance_metrics = add_performance_metrics(
+        list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
+        performance_metrics = best_nnetar_performance_metrics,
+        dependent_variable = dependent_variable,
+        model_name = nnetar_model_name,
+        train_model_name = nnetar_model_name,
+        region_id = region_id
+      )
+      list_of_most_important_pc_loadings = add_important_pc_loadings(
+        list_of_pc_loadings = list_of_most_important_pc_loadings,
+        pc_rotation = principal_components_full_train$rotation,
+        number_of_pcs = best_nnetar_pcs,
+        dependent_variable = dependent_variable,
+        model_name = nnetar_model_name,
+        region_id = region_id
+      )
+    }, error = function(e) {
+      cat("Skipping NNETAR for", tbl_name, "-", dependent_variable, ":", e$message, "\n")
+    })
     
     #######################################################################################
     # Determining the best model
