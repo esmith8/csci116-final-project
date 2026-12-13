@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from nicegui import ui
+import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from db import HousingRepository
@@ -12,11 +13,14 @@ VARIABLE_OPTIONS: dict[str, str] = {
     "multifamily_rental_price": "Multi Family Rental",
 }
 
+DEFAULT_HISTORICAL_QUARTERS = 8  # 2 years (8 quarters) before the forecast
+
 
 @dataclass
 class AppState:
     region_id: int = 394312  # Default: Albuquerque, NM
-    dependent_variable: str = "condo_co_op_home_price"
+    dependent_variable: str = "single_family_home_price"
+    historical_quarters: int = DEFAULT_HISTORICAL_QUARTERS
     retirement_contribution_pct: float = 15.0
     debt_repayment_amt: float = 1200.0
     everything_else_pct: float = 25.0
@@ -38,6 +42,25 @@ albuquerque_match = metros_df.loc[
 ]
 default_region_id = int(albuquerque_match.iloc[0]) if not albuquerque_match.empty else 394312
 state = AppState(region_id=default_region_id)
+
+
+def clamp_historical_quarters() -> int:
+    """Ensure state.historical_quarters never exceeds available non-NA observations."""
+    max_quarters = repo.get_available_historical_count(
+        state.region_id,
+        state.dependent_variable,
+    )
+    state.historical_quarters = max(0, min(int(state.historical_quarters), max_quarters))
+    return max_quarters
+
+
+def format_history_readout(quarters: int, max_quarters: int) -> str:
+    years = quarters / 4.0
+    max_years = max_quarters / 4.0
+    return (
+        f"{quarters} quarters ({years:.2f} yrs)  |  "
+        f"Max non-NA: {max_quarters} quarters ({max_years:.2f} yrs)"
+    )
 
 
 def build_insufficient_data_figure(obs_count: int, city_label: str, var_label: str) -> go.Figure:
@@ -63,13 +86,17 @@ def build_insufficient_data_figure(obs_count: int, city_label: str, var_label: s
     return fig
 
 
-def build_predictions_figure(region_id: int, dependent_variable: str) -> go.Figure:
+def build_predictions_figure(
+    region_id: int,
+    dependent_variable: str,
+    historical_quarters: int,
+) -> go.Figure:
     city_label = CITY_OPTIONS.get(region_id, f"Region {region_id}")
     var_label = VARIABLE_OPTIONS.get(dependent_variable, dependent_variable)
     y_axis_title = (
-        "Predicted Monthly Rent ($)"
+        "Monthly Rent ($)"
         if "rental" in dependent_variable
-        else "Predicted Price ($)"
+        else "Price ($)"
     )
 
     # 1. Check insufficient_data table first
@@ -77,9 +104,15 @@ def build_predictions_figure(region_id: int, dependent_variable: str) -> go.Figu
     if obs_count is not None:
         return build_insufficient_data_figure(obs_count, city_label, var_label)
 
-    # 2. Fetch quarterly forecasts and best model
-    df = repo.get_predictions(region_id, dependent_variable)
-    if df.empty:
+    # 2. Fetch non-NA historical quarters (bounded by slider) and quarterly forecasts
+    hist_df = repo.get_historical_observations(
+        region_id,
+        dependent_variable,
+        limit=historical_quarters,
+    )
+    pred_df = repo.get_predictions(region_id, dependent_variable)
+
+    if pred_df.empty and hist_df.empty:
         fig = go.Figure()
         fig.add_annotation(
             text="No Forecast Data Available",
@@ -98,22 +131,50 @@ def build_predictions_figure(region_id: int, dependent_variable: str) -> go.Figu
         )
         return fig
 
-    best_model = repo.get_best_model(region_id, dependent_variable)
-    ordered_quarters = (
-        df[["dt", "quarter"]]
-        .drop_duplicates()
-        .sort_values("dt")["quarter"]
-        .tolist()
+    quarter_frames = []
+    if not hist_df.empty:
+        quarter_frames.append(hist_df[["dt", "quarter"]])
+    if not pred_df.empty:
+        quarter_frames.append(pred_df[["dt", "quarter"]])
+
+    combined_quarters = (
+        pd.concat(quarter_frames, ignore_index=True)
+        .drop_duplicates(subset=["quarter"])
+        .sort_values("dt")
     )
-    start_quarter = ordered_quarters[0]
+    ordered_quarters = combined_quarters["quarter"].tolist()
+    forecast_start_quarter = (
+        pred_df.sort_values("dt")["quarter"].iloc[0]
+        if not pred_df.empty
+        else ordered_quarters[0]
+    )
 
+    best_model = repo.get_best_model(region_id, dependent_variable)
     fig = go.Figure()
-    palette = px.colors.qualitative.Set2
-    other_models = [m for m in df["model"].unique() if m != best_model]
 
-    # Add non-best models first in muted dashed lines so they stay in the background
+    # Plot historical actuals from city_data.db
+    if not hist_df.empty:
+        actual_count = len(hist_df)
+        hist_label = f"Actual (Prior {actual_count} Qtrs / {actual_count / 4:.2f} Yrs)"
+        fig.add_trace(
+            go.Scatter(
+                x=hist_df["quarter"],
+                y=hist_df["value"],
+                mode="lines+markers",
+                name=hist_label,
+                line=dict(color="#0f172a", width=3.2, dash="solid"),
+                marker=dict(size=7, color="#0f172a", symbol="circle"),
+                opacity=0.95,
+                hovertemplate="<b>%{y:$,.0f}</b><extra>" + hist_label + "</extra>",
+            )
+        )
+
+    # Higher-visibility dashed lines for non-best candidate models
+    palette = px.colors.qualitative.Dark2 + px.colors.qualitative.Bold
+    other_models = [m for m in pred_df["model"].unique() if m != best_model]
+
     for idx, model_name in enumerate(other_models):
-        sub = df[df["model"] == model_name]
+        sub = pred_df[pred_df["model"] == model_name]
         color = palette[idx % len(palette)]
         fig.add_trace(
             go.Scatter(
@@ -121,16 +182,16 @@ def build_predictions_figure(region_id: int, dependent_variable: str) -> go.Figu
                 y=sub["predicted_value"],
                 mode="lines+markers",
                 name=model_name,
-                line=dict(color=color, width=1.8, dash="dot"),
-                marker=dict(size=6, color=color),
-                opacity=0.55,
+                line=dict(color=color, width=2.4, dash="dash"),
+                marker=dict(size=7, color=color),
+                opacity=0.78,
                 hovertemplate="%{y:$,.0f}<extra>" + model_name + "</extra>",
             )
         )
 
-    # Add the best model last with high visual prominence so it stands out on top
-    if best_model is not None and best_model in df["model"].values:
-        best_sub = df[df["model"] == best_model]
+    # Highlight the best model on top
+    if best_model is not None and best_model in pred_df["model"].values:
+        best_sub = pred_df[pred_df["model"] == best_model]
         best_label = f"★ {best_model} (Best Model)"
         fig.add_trace(
             go.Scatter(
@@ -139,17 +200,35 @@ def build_predictions_figure(region_id: int, dependent_variable: str) -> go.Figu
                 mode="lines+markers",
                 name=best_label,
                 line=dict(color="#2563eb", width=4.5, dash="solid"),
-                marker=dict(size=11, color="#1d4ed8", symbol="diamond", line=dict(width=1.5, color="white")),
+                marker=dict(
+                    size=11,
+                    color="#1d4ed8",
+                    symbol="diamond",
+                    line=dict(width=1.5, color="white"),
+                ),
                 opacity=1.0,
                 hovertemplate="<b>%{y:$,.0f}</b><extra>" + best_label + "</extra>",
             )
         )
 
+    # Vertical divider separating historical actuals from forecast horizon
+    if not hist_df.empty and not pred_df.empty and forecast_start_quarter in ordered_quarters:
+        boundary_idx = ordered_quarters.index(forecast_start_quarter) - 0.5
+        fig.add_vline(
+            x=boundary_idx,
+            line_width=1.5,
+            line_dash="dot",
+            line_color="#64748b",
+            annotation_text="Forecast Start",
+            annotation_position="top right",
+            annotation_font_color="#475569",
+        )
+
     fig.update_layout(
-        title=f"{var_label} Predictions — {city_label} (Starting {start_quarter})",
+        title=f"{var_label} — Historical & Forecasted Trajectory ({city_label})",
         template="plotly_white",
         xaxis=dict(
-            title="Forecast Quarter",
+            title="Quarter",
             type="category",
             categoryorder="array",
             categoryarray=ordered_quarters,
@@ -160,7 +239,7 @@ def build_predictions_figure(region_id: int, dependent_variable: str) -> go.Figu
             tickformat=",.0f",
         ),
         hovermode="x unified",
-        legend_title_text="Forecasting Models",
+        legend_title_text="Series / Forecasting Models",
         margin=dict(l=50, r=20, t=60, b=40),
     )
     return fig
@@ -188,7 +267,7 @@ def build_metrics_table_data(region_id: int, dependent_variable: str) -> tuple[l
     )
     formatted["rmse"] = formatted["rmse"].round(2)
     formatted["mae"] = formatted["mae"].round(2)
-    formatted["msle"] = formatted["msle"].round(6)
+    formatted["msle"] = formatted["msle"].round(7)
     formatted["smape"] = formatted["smape"].round(4)
     formatted["mase"] = formatted["mase"].round(4)
 
@@ -196,12 +275,62 @@ def build_metrics_table_data(region_id: int, dependent_variable: str) -> tuple[l
 
 
 @ui.refreshable
-def render_visualization_tab() -> None:
-    """Re-renders whenever city, forecasted variable, or sidebar inputs change."""
+def render_visualization_controls() -> None:
+    """Renders the variable selector and non-NA-bounded historical window slider."""
+    max_quarters = clamp_historical_quarters()
+
+    with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
+        with ui.row().classes("w-full items-center flex-wrap gap-6"):
+            def on_variable_change(e) -> None:
+                if e.value is not None:
+                    state.dependent_variable = str(e.value)
+                    render_visualization_controls.refresh()
+                    render_visualization_body.refresh()
+
+            ui.select(
+                options=VARIABLE_OPTIONS,
+                value=state.dependent_variable,
+                label="Forecasted Variable",
+                on_change=on_variable_change,
+            ).classes("w-72 bg-white")
+
+            with ui.column().classes("flex-1 min-w-[280px] gap-1"):
+                with ui.row().classes("w-full justify-between items-center"):
+                    ui.label("Historical Observation Window").classes(
+                        "text-sm font-semibold text-slate-700"
+                    )
+                    history_readout = ui.label(
+                        format_history_readout(state.historical_quarters, max_quarters)
+                    ).classes("text-xs font-medium text-blue-700")
+
+                def on_history_change(e) -> None:
+                    if e.value is not None:
+                        state.historical_quarters = int(e.value)
+                        history_readout.set_text(
+                            format_history_readout(state.historical_quarters, max_quarters)
+                        )
+                        render_visualization_body.refresh()
+
+                slider = ui.slider(
+                    min=0,
+                    max=max_quarters,
+                    step=1,
+                    value=state.historical_quarters,
+                    on_change=on_history_change,
+                ).props("label-always").classes("w-full mt-2")
+
+                if max_quarters == 0:
+                    slider.disable()
+
+
+@ui.refreshable
+def render_visualization_body() -> None:
+    """Re-renders the metadata summary, forecast plot, and performance metrics table."""
+    clamp_historical_quarters()
     meta = METRO_LOOKUP.get(state.region_id, {})
     city_label = CITY_OPTIONS.get(state.region_id, str(state.region_id))
     var_label = VARIABLE_OPTIONS.get(state.dependent_variable, state.dependent_variable)
-    city_table = repo.build_city_table_name(
+    city_table = repo.resolve_city_table_name(state.region_id) or repo.build_city_table_name(
         meta.get("city", ""),
         meta.get("state", ""),
         state.region_id,
@@ -209,36 +338,27 @@ def render_visualization_tab() -> None:
     best_model = repo.get_best_model(state.region_id, state.dependent_variable)
 
     with ui.column().classes("w-full gap-4"):
-        # Top control & status bar on the Visualization page
-        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
-            with ui.row().classes("w-full justify-between items-center flex-wrap gap-4"):
-                def on_variable_change(e) -> None:
-                    if e.value is not None:
-                        state.dependent_variable = str(e.value)
-                        refresh_all_outputs()
+        # Active context summary strip
+        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none px-4 py-3"):
+            with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
+                ui.label(
+                    f"Active Metro: {city_label} (region_id: {state.region_id})  |  "
+                    f"city_data table: {city_table}"
+                ).classes("text-sm font-semibold text-slate-700")
+                ui.label(
+                    f"Best Model ({var_label}): {best_model or 'N/A (Insufficient Data)'}  |  "
+                    f"Budget Params — Retirement: {state.retirement_contribution_pct:.1f}%, "
+                    f"Debt: ${state.debt_repayment_amt:,.0f}/mo, "
+                    f"Other: {state.everything_else_pct:.1f}%"
+                ).classes("text-xs text-slate-500")
 
-                ui.select(
-                    options=VARIABLE_OPTIONS,
-                    value=state.dependent_variable,
-                    label="Forecasted Variable",
-                    on_change=on_variable_change,
-                ).classes("w-72 bg-white")
-
-                with ui.column().classes("gap-1"):
-                    ui.label(
-                        f"Active Metro: {city_label} (region_id: {state.region_id})  |  "
-                        f"city_data table: {city_table}"
-                    ).classes("text-sm font-semibold text-slate-700")
-                    ui.label(
-                        f"Best Model ({var_label}): {best_model or 'N/A (Insufficient Data)'}  |  "
-                        f"Budget Params — Retirement: {state.retirement_contribution_pct:.1f}%, "
-                        f"Debt: ${state.debt_repayment_amt:,.0f}/mo, "
-                        f"Other: {state.everything_else_pct:.1f}%"
-                    ).classes("text-xs text-slate-500")
-
-        # Forecast plot (quarterly x-axis with best model highlighted, or insufficient data notice)
+        # Forecast plot
         with ui.card().classes("w-full p-4"):
-            fig = build_predictions_figure(state.region_id, state.dependent_variable)
+            fig = build_predictions_figure(
+                state.region_id,
+                state.dependent_variable,
+                state.historical_quarters,
+            )
             ui.plotly(fig).classes("w-full h-[460px]")
 
         # Performance metrics table below the plot
@@ -261,23 +381,15 @@ def render_visualization_tab() -> None:
 
 
 def refresh_all_outputs() -> None:
-    """Centralized refresh hook called whenever sidebar or page inputs change."""
-    render_visualization_tab.refresh()
+    """Centralized refresh hook called whenever sidebar inputs change."""
+    render_visualization_controls.refresh()
+    render_visualization_body.refresh()
 
 
-# --- Header & Navigation Tabs (Exact Requested Order) ---
-with ui.header().classes("bg-slate-900 text-white items-center px-6 py-2"):
-    ui.label("Metro Housing Forecast & Affordability Dashboard").classes("text-lg font-bold mr-6")
-    with ui.tabs().classes("text-white") as tabs:
-        viz_tab = ui.tab("Visualization")
-        compare_tab = ui.tab("Compare Cities")
-        affordability_tab = ui.tab("Affordability")
-        predictor_tab = ui.tab("Predictor Usage")
-        report_tab = ui.tab("Written Report")
-        citations_tab = ui.tab("Citations/Disclaimers")
-
-# --- Persistent Left Sidebar ---
-with ui.left_drawer(value=True, bordered=True).classes("bg-slate-50 p-4 w-80"):
+# --- Persistent Left Sidebar (breakpoint=0 prevents auto-hiding on narrow/split screens) ---
+with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0").classes(
+    "bg-slate-50 p-4 w-80"
+) as left_drawer:
     ui.label("Location & Financial Inputs").classes("text-base font-bold text-slate-800 mb-2")
 
     def on_city_change(e) -> None:
@@ -316,7 +428,7 @@ with ui.left_drawer(value=True, bordered=True).classes("bg-slate-50 p-4 w-80"):
         refresh_all_outputs()
 
     ui.number(
-        label="Debt Repayment",
+        label="Fixed Costs (e.g. Debt)",
         value=state.debt_repayment_amt,
         min=0,
         step=50,
@@ -330,7 +442,7 @@ with ui.left_drawer(value=True, bordered=True).classes("bg-slate-50 p-4 w-80"):
         refresh_all_outputs()
 
     ui.number(
-        label="Everything Else",
+        label="Everything Else (e.g. Groceries, Vacation)",
         value=state.everything_else_pct,
         min=0,
         max=100,
@@ -340,10 +452,24 @@ with ui.left_drawer(value=True, bordered=True).classes("bg-slate-50 p-4 w-80"):
         on_change=on_other_change,
     ).classes("w-full")
 
-# --- Main Tab Panels (Matching Tab Order) ---
+# --- Header & Navigation Tabs ---
+with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2"):
+    ui.button(icon="menu", on_click=left_drawer.toggle).props("flat round dense color=white")
+    ui.label("Metro Housing Forecast & Affordability Dashboard").classes("text-lg font-bold mr-6")
+    with ui.tabs().classes("text-white") as tabs:
+        viz_tab = ui.tab("Visualization")
+        compare_tab = ui.tab("Compare Metros")
+        affordability_tab = ui.tab("Affordability")
+        predictor_tab = ui.tab("Predictor Usage")
+        report_tab = ui.tab("Written Report")
+        citations_tab = ui.tab("Citations/Disclaimers")
+
+# --- Main Tab Panels ---
 with ui.tab_panels(tabs, value=viz_tab).classes("w-full p-4"):
     with ui.tab_panel(viz_tab):
-        render_visualization_tab()
+        with ui.column().classes("w-full gap-4"):
+            render_visualization_controls()
+            render_visualization_body()
 
     with ui.tab_panel(compare_tab):
         with ui.card().classes("w-full p-6"):
