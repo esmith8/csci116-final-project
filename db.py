@@ -12,10 +12,36 @@ ALLOWED_DEPENDENT_VARIABLES: set[str] = {
     "multifamily_rental_price",
 }
 
+ARMA_COEFF_PATTERN = re.compile(r"(?:sma|ma|sar|ar)\d+", re.IGNORECASE)
+
 
 def load_config(config_path: str = "config_template.toml") -> dict:
     with open(Path(config_path), "rb") as f:
         return tomllib.load(f)
+
+
+def parse_predictor_string(raw_name: str, fred_lookup: dict[str, str]) -> tuple[str, int | None, str]:
+    """Parse raw predictor/coefficient identifier into (Display Name, Lag, Transformation)."""
+    lag_match = re.search(r"_lag(\d+)", raw_name)
+    lag_val = int(lag_match.group(1)) if lag_match else None
+
+    if "_first_difference" in raw_name:
+        transformation = "First Difference"
+    elif "_growth_rate" in raw_name:
+        transformation = "Growth Rate"
+    else:
+        transformation = ""
+
+    first_token = raw_name.split("_", 1)[0]
+    if first_token in fred_lookup:
+        display_name = str(fred_lookup[first_token])
+    else:
+        cleaned = re.sub(r"_lag\d+", "", raw_name)
+        cleaned = cleaned.replace("_first_difference", "").replace("_growth_rate", "")
+        words = cleaned.replace("_", " ").split()
+        display_name = " ".join(w[0].upper() + w[1:] if w else "" for w in words)
+
+    return display_name, lag_val, transformation
 
 
 class HousingRepository:
@@ -25,6 +51,16 @@ class HousingRepository:
         self.housing_db: str = cfg["DATABASE"]["database_path"]
         self.city_db: str = cfg["DATABASE"]["city_database_path"]
         self.predictions_db: str = cfg["DATABASE"]["prediction_database_path"]
+        self._fred_lookup: dict[str, str] | None = None
+
+    def get_fred_lookup(self) -> dict[str, str]:
+        """Load and cache fred_code -> title mappings from fred_info in housing_data.db."""
+        if self._fred_lookup is None:
+            query = "SELECT fred_code, title FROM fred_info"
+            with sqlite3.connect(self.housing_db) as conn:
+                df = pd.read_sql_query(query, conn)
+            self._fred_lookup = dict(zip(df["fred_code"].astype(str), df["title"].astype(str)))
+        return self._fred_lookup
 
     def get_metro_mappings(self) -> pd.DataFrame:
         """Load city, state, and region_id mappings from housing_data.db."""
@@ -200,3 +236,132 @@ class HousingRepository:
                 params=(int(region_id), dependent_variable),
             )
         return df
+
+    def get_xreg_coefficients(
+        self,
+        region_id: int,
+        dependent_variable: str,
+        model: str,
+    ) -> list[dict]:
+        """Fetch and parse Regression with ARIMA errors coefficients, excluding AR/MA/SAR/SMA terms."""
+        query = """
+            SELECT coefficient, coefficient_value, std_error
+            FROM xreg_arima_coefficients
+            WHERE region_id = ?
+              AND dependent_variable = ?
+              AND model = ?
+        """
+        with sqlite3.connect(self.predictions_db) as conn:
+            df = pd.read_sql_query(
+                query,
+                conn,
+                params=(int(region_id), dependent_variable, model),
+            )
+
+        if df.empty:
+            return []
+
+        fred_lookup = self.get_fred_lookup()
+        rows: list[dict] = []
+        for idx, r in df.iterrows():
+            raw_coeff = str(r["coefficient"])
+            if ARMA_COEFF_PATTERN.search(raw_coeff):
+                continue
+            display_name, lag_val, transformation = parse_predictor_string(raw_coeff, fred_lookup)
+            rows.append(
+                {
+                    "_row_id": f"xreg_{idx}",
+                    "coefficient": display_name,
+                    "coefficient_value": round(float(r["coefficient_value"]), 6),
+                    "std_error": round(float(r["std_error"]), 6),
+                    "lags": lag_val,
+                    "transformation": transformation,
+                }
+            )
+        return rows
+
+    def get_var_variables(
+        self,
+        region_id: int,
+        dependent_variable: str,
+        model: str,
+    ) -> list[dict]:
+        """Fetch and parse predictor variables for a VAR model."""
+        query = """
+            SELECT variable
+            FROM var_variables
+            WHERE region_id = ?
+              AND dependent_variable = ?
+              AND model = ?
+        """
+        with sqlite3.connect(self.predictions_db) as conn:
+            df = pd.read_sql_query(
+                query,
+                conn,
+                params=(int(region_id), dependent_variable, model),
+            )
+
+        if df.empty:
+            return []
+
+        fred_lookup = self.get_fred_lookup()
+        rows: list[dict] = []
+        for idx, r in df.iterrows():
+            raw_var = str(r["variable"])
+            display_name, lag_val, transformation = parse_predictor_string(raw_var, fred_lookup)
+            rows.append(
+                {
+                    "_row_id": f"var_{idx}",
+                    "variable": display_name,
+                    "lag": lag_val,
+                    "transformation": transformation,
+                }
+            )
+        return rows
+
+    def get_important_pc_loadings(
+        self,
+        region_id: int,
+        dependent_variable: str,
+        model: str,
+    ) -> list[dict]:
+        """Fetch and parse DFM / NNETAR principal component loadings sorted by PC asc, |loading| desc."""
+        query = """
+            SELECT variable, pc, loading
+            FROM important_pc_loadings
+            WHERE region_id = ?
+              AND dependent_variable = ?
+              AND model = ?
+        """
+        with sqlite3.connect(self.predictions_db) as conn:
+            df = pd.read_sql_query(
+                query,
+                conn,
+                params=(int(region_id), dependent_variable, model),
+            )
+
+        if df.empty:
+            return []
+
+        df["pc_num"] = df["pc"].apply(
+            lambda val: int(m.group()) if (m := re.search(r"\d+", str(val))) else 9999
+        )
+        df["abs_loading"] = df["loading"].astype(float).abs()
+        df = df.sort_values(["pc_num", "abs_loading"], ascending=[True, False]).reset_index(drop=True)
+
+        fred_lookup = self.get_fred_lookup()
+        rows: list[dict] = []
+        for idx, r in df.iterrows():
+            raw_var = str(r["variable"])
+            display_name, lag_val, transformation = parse_predictor_string(raw_var, fred_lookup)
+            rows.append(
+                {
+                    "_row_id": f"pc_{idx}",
+                    "variable": display_name,
+                    "pc": str(r["pc"]),
+                    "loading": round(float(r["loading"]), 6),
+                    "lag": lag_val,
+                    "transformation": transformation,
+                }
+            )
+        return rows
