@@ -3,11 +3,16 @@ NIBRS = "YOUR API KEY"
 FRED = "YOUR API KEY"
 EIA = "YOUR API KEY"
 
+[CONSTANTS]
+forecast_date = "2026-10-01" # Enter the date which is supposed to represent the first time period that should be forecasted.
+
 [X13]
 x13_folder = "x13as"
 
 [DATABASE]
-database_path = "housing_variables.db"
+database_path = "housing_data.db"
+city_database_path = "city_data.db" # This database contains one table for each city that contains all training data associated with that city.
+prediction_database_path = "housing_predictions.db"
 
 [DATA_INFO]
 # The qcew county to MSA crosswalk is necessary to aggregate county-level data to MSA-level data.
