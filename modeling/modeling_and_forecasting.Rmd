@@ -411,7 +411,7 @@ fit_and_forecast_dfm = function(complete_train_df,
 
 ```{r}
 start_time = Sys.time()
-cat("Begain at", start_time)
+cat("Begin at", start_time)
 # Used Gemini Hydrogen 4.0 to iterate through all_tables
 list_of_performance_metrics = list()
 add_performance_metrics = function(list_of_performance_metrics, performance_metrics, dependent_variable, model_name, train_model_name, region_id){
@@ -598,6 +598,37 @@ for (tbl_name in names(city_tables)) {
                                            columns_to_ignore = columns_to_ignore,
                                            model_selection = "elastic_stepwise")
     
+    # Used Gemini Hydrogen 4.0 to debug why some code stopped working. Lo and behold it is
+    # possible that no predictors will survive the grueling remove_multicollinearity process.
+    # Example: --------------------------------------------------
+    # Table:             albuquerque_nm_394312
+    # Dependent Variable:single_family_rental_price
+    # Unshifted predictors (2): PERMIT, pce_food_and_beverages_purchased_for_off.premises_consumption_lag6_first_difference
+    # Shifted predictors   (0): NONE
+    # --------------------------------------------------
+    # Extract the surviving predictor names from each remove_multicollinearity() result
+    unshifted_predictors = setdiff(
+      colnames(msa_df_stationary_no_multicollinearity),
+      c("date", stationary_dependent_variable)
+    )
+    
+    shifted_predictors = setdiff(
+      colnames(shifted_msa_df_stationary_no_multicollinearity),
+      c("date", shifted_stationary_dependent_variable)
+    )
+    
+    cat(
+      "--------------------------------------------------\n",
+      "Table:             ", tbl_name, "\n",
+      "Dependent Variable:", dependent_variable, "\n",
+      "Unshifted predictors (", length(unshifted_predictors), "): ",
+      if (length(unshifted_predictors) > 0) paste(unshifted_predictors, collapse = ", ") else "NONE", "\n",
+      "Shifted predictors   (", length(shifted_predictors), "): ",
+      if (length(shifted_predictors) > 0) paste(shifted_predictors, collapse = ", ") else "NONE", "\n",
+      "--------------------------------------------------\n",
+      sep = ""
+    )
+    
     # Getting relevant train and test splits
     msa_train_test_split = get_train_test_split(msa_df_stationary_no_multicollinearity)
     msa_train = msa_train_test_split$train
@@ -645,27 +676,6 @@ for (tbl_name in names(city_tables)) {
                                                         raw_test_ts,
                                                         raw_train_ts)
 
-    # Fitting ARIMA model with regressors
-    # Used Gemini Hydrogen 4.0 to fix issues with column subsetting
-    train_y = convert_df_to_ts(shifted_msa_train[, c("date", shifted_stationary_dependent_variable), drop = FALSE])
-    train_x = as.matrix(convert_df_to_ts(
-      shifted_msa_train[, setdiff(colnames(shifted_msa_train), shifted_stationary_dependent_variable), drop = FALSE]
-    ))
-    xreg_arima = auto.arima(train_y, xreg = train_x)
-    
-    test_x = as.matrix(convert_df_to_ts(
-      shifted_msa_test[, setdiff(colnames(shifted_msa_test), shifted_stationary_dependent_variable), drop = FALSE]
-    ))
-    xreg_arima_test_forecast = forecast(xreg_arima, xreg = test_x)
-    xreg_arima_test_predicted_values = xreg_arima_test_forecast$mean
-    xreg_arima_test_final_predictions = convert_prediction_units(xreg_arima_test_predicted_values,
-                                                                     fifth_most_recent_dependent_variable_value,
-                                                                     shifted_stationary_dependent_variable)
-    
-    xreg_arima_performance_metrics = calculate_performance_metrics(xreg_arima_test_final_predictions,
-                                                                   raw_test_ts,
-                                                                   raw_train_ts)
-    
     ###### Re-fitting models based on entire 2026 dataset.
     baseline_arima_full = auto.arima(raw_full_train_ts)
     baseline_arima_full_forecast = forecast(baseline_arima_full, h = 4)
@@ -683,42 +693,8 @@ for (tbl_name in names(city_tables)) {
       region_id
     )
     
-    train_y = convert_df_to_ts(shifted_msa_full_train[, c("date", shifted_stationary_dependent_variable), drop = FALSE])
-    train_x = as.matrix(convert_df_to_ts(
-      shifted_msa_full_train[, setdiff(colnames(shifted_msa_full_train), shifted_stationary_dependent_variable), drop = FALSE]
-    ))
-    xreg_arima_full = auto.arima(train_y, xreg = train_x)
-    
-    # In this case, test_x isn't really a test set, more so the lagged values from 2026 and before which are used for predicting 2026 Q4 - 2027 Q3 prices
-    test_x = as.matrix(convert_df_to_ts(
-      shifted_msa_forecast[, setdiff(colnames(shifted_msa_forecast), shifted_stationary_dependent_variable), drop = FALSE]
-    ))
-    xreg_arima_full_forecast = forecast(xreg_arima_full, xreg = test_x)
-    xreg_arima_full_predicted_values = xreg_arima_full_forecast$mean
-    xreg_arima_full_final_predictions = convert_prediction_units(xreg_arima_full_predicted_values,
-                                                                     most_recent_dependent_variable_value,
-                                                                     shifted_stationary_dependent_variable)
-    
-    xreg_arima_model_name = as.character(xreg_arima_full)
-    list_of_predictions = add_predictions(
-      list_of_predictions = list_of_predictions,
-      predictions = xreg_arima_full_final_predictions,
-      dependent_variable = dependent_variable,
-      xreg_arima_model_name,
-      region_id
-    )
-    
-    list_of_xreg_arima_coefficients = add_xreg_arima_coefficients(
-      list_of_xreg_arima_coefficients = list_of_xreg_arima_coefficients,
-      xreg_arima_model = xreg_arima_full,
-      dependent_variable = dependent_variable,
-      model_name = xreg_arima_model_name,
-      region_id = region_id
-    )
-    
-    ###### Adding ARIMA performance metrics to relevant lists
     baseline_arima_train_model_name = as.character(baseline_arima)
-    xreg_arima_train_model_name = as.character(xreg_arima)
+    
     list_of_performance_metrics = add_performance_metrics(
       list_of_performance_metrics = list_of_performance_metrics,
       performance_metrics = baseline_arima_performance_metrics,
@@ -727,14 +703,7 @@ for (tbl_name in names(city_tables)) {
       train_model_name = baseline_arima_train_model_name,
       region_id = region_id
     )
-    list_of_performance_metrics = add_performance_metrics(
-      list_of_performance_metrics = list_of_performance_metrics,
-      performance_metrics = xreg_arima_performance_metrics,
-      dependent_variable = dependent_variable,
-      model_name = xreg_arima_model_name,
-      train_model_name = xreg_arima_train_model_name,
-      region_id = region_id
-    )
+    
     tmp_dependent_variable_performance_metrics = add_performance_metrics(
       list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
       performance_metrics = baseline_arima_performance_metrics,
@@ -743,14 +712,81 @@ for (tbl_name in names(city_tables)) {
       train_model_name = baseline_arima_train_model_name,
       region_id = region_id
     )
-    tmp_dependent_variable_performance_metrics = add_performance_metrics(
-      list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
-      performance_metrics = xreg_arima_performance_metrics,
-      dependent_variable = dependent_variable,
-      model_name = xreg_arima_model_name,
-      train_model_name = xreg_arima_train_model_name,
-      region_id = region_id
-    )
+    
+    # Used Gemini Hydrogen 4.0 to only run ARIMA with regressors if any regressors actually exist
+    if (length(shifted_predictors) > 0) {
+      # Fitting ARIMA model with regressors
+      # Used Gemini Hydrogen 4.0 to fix issues with column subsetting
+      train_y = convert_df_to_ts(shifted_msa_train[, c("date", shifted_stationary_dependent_variable), drop = FALSE])
+      train_x = as.matrix(shifted_msa_train[, shifted_predictors, drop = FALSE])
+      xreg_arima = auto.arima(train_y, xreg = train_x)
+      
+      test_x = as.matrix(shifted_msa_test[, shifted_predictors, drop = FALSE])
+      xreg_arima_test_forecast = forecast(xreg_arima, xreg = test_x)
+      xreg_arima_test_predicted_values = xreg_arima_test_forecast$mean
+      xreg_arima_test_final_predictions = convert_prediction_units(xreg_arima_test_predicted_values,
+                                                                   fifth_most_recent_dependent_variable_value,
+                                                                   shifted_stationary_dependent_variable)
+      
+      xreg_arima_performance_metrics = calculate_performance_metrics(xreg_arima_test_final_predictions,
+                                                                     raw_test_ts,
+                                                                     raw_train_ts)
+      
+      
+      
+      train_y = convert_df_to_ts(shifted_msa_full_train[, c("date", shifted_stationary_dependent_variable), drop = FALSE])
+      train_x = as.matrix(shifted_msa_full_train[, shifted_predictors, drop = FALSE])
+      xreg_arima_full = auto.arima(train_y, xreg = train_x)
+      
+      # In this case, test_x isn't really a test set, more so the lagged values from 2026 and before which are used for predicting 2026 Q4 - 2027 Q3 prices
+      test_x = as.matrix(shifted_msa_forecast[, shifted_predictors, drop = FALSE])
+      xreg_arima_full_forecast = forecast(xreg_arima_full, xreg = test_x)
+      xreg_arima_full_predicted_values = xreg_arima_full_forecast$mean
+      xreg_arima_full_final_predictions = convert_prediction_units(xreg_arima_full_predicted_values,
+                                                                   most_recent_dependent_variable_value,
+                                                                   shifted_stationary_dependent_variable)
+      
+      xreg_arima_model_name = as.character(xreg_arima_full)
+      list_of_predictions = add_predictions(
+        list_of_predictions = list_of_predictions,
+        predictions = xreg_arima_full_final_predictions,
+        dependent_variable = dependent_variable,
+        xreg_arima_model_name,
+        region_id
+      )
+      
+      list_of_xreg_arima_coefficients = add_xreg_arima_coefficients(
+        list_of_xreg_arima_coefficients = list_of_xreg_arima_coefficients,
+        xreg_arima_model = xreg_arima_full,
+        dependent_variable = dependent_variable,
+        model_name = xreg_arima_model_name,
+        region_id = region_id
+      )
+      
+      ###### Adding ARIMA performance metrics to relevant lists
+      
+      xreg_arima_train_model_name = as.character(xreg_arima)
+      
+      list_of_performance_metrics = add_performance_metrics(
+        list_of_performance_metrics = list_of_performance_metrics,
+        performance_metrics = xreg_arima_performance_metrics,
+        dependent_variable = dependent_variable,
+        model_name = xreg_arima_model_name,
+        train_model_name = xreg_arima_train_model_name,
+        region_id = region_id
+      )
+      
+      tmp_dependent_variable_performance_metrics = add_performance_metrics(
+        list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
+        performance_metrics = xreg_arima_performance_metrics,
+        dependent_variable = dependent_variable,
+        model_name = xreg_arima_model_name,
+        train_model_name = xreg_arima_train_model_name,
+        region_id = region_id
+      )
+    } else {
+      cat("Skipping xreg_arima for", tbl_name, "-", dependent_variable, "(0 shifted predictors)\n")
+    }
     
     #######################################################################################
     # Fitting StructTS models
@@ -846,87 +882,106 @@ for (tbl_name in names(city_tables)) {
     #######################################################################################
     # Fitting VAR models
     #######################################################################################
-    # VAR function will only work if all of the rows in the training dataframe are complete (no NA values allowed)
-    # This won't remove any recent rows, but will remove some earlier rows which don't have complete information.
-    complete_msa_train = msa_train[complete.cases(msa_train), , drop = FALSE]
-    complete_msa_train_ts = convert_df_to_ts(complete_msa_train)
-    list_of_var_performance_metrics = list()
-    
-    number_of_lags_to_try = ncol(complete_msa_train_ts) - 1 # This is the point where VARselect ends up breaking down, so it's best to limit the number of lags to include to this amount
-    for (number_of_lags_to_include in 1:number_of_lags_to_try){
-      var_model = VAR(complete_msa_train_ts, p = number_of_lags_to_include, type = "both")
+    # Used Gemini Hydrogen 4.0 to avoid fitting a VAR model if there are no additional unshifted predictors to work with. (Otherwise, an error will occur and this won't be able to run overnight)
+    if (length(unshifted_predictors) > 0) {
+      complete_msa_train = msa_train[complete.cases(msa_train), , drop = FALSE]
+
+      # Drop any predictor that is constant within complete_msa_train (collides with type = "both" intercept)
+      # For example, state taxes remaining the same might cause a crash.
+      active_var_predictors = unshifted_predictors[
+        sapply(complete_msa_train[, unshifted_predictors, drop = FALSE], function(x) sd(x) > 0)
+      ]
       
-      var_model_prediction = predict(var_model, n.ahead = 4, ci = 0.95)
-      
-      var_model_forecast = convert_prediction_units(
-        var_model_prediction$fcst[[stationary_dependent_variable]][, "fcst"],
-        fifth_most_recent_dependent_variable_value,
-        stationary_dependent_variable
-      )
-      
-      var_performance_metrics = calculate_performance_metrics(
-        var_model_forecast,
-        raw_test_ts,
-        raw_train_ts
-      )
-      
-      list_of_var_performance_metrics = append_item_to_list(list_of_var_performance_metrics, var_performance_metrics)
+      # This method (created using Gemini Hydrogen 4.0) is designed to ensure that too many lags won't be attempted for VAR.
+      K = length(active_var_predictors) + 1L
+      T_obs = nrow(complete_msa_train)
+      max_feasible_lags = floor((T_obs - 4L) / (K + 1L))
+      number_of_lags_to_try = min(K - 1L, max_feasible_lags)
+
+      if (length(active_var_predictors) > 0 && number_of_lags_to_try >= 1L) {
+        complete_msa_train_ts = convert_df_to_ts(
+          complete_msa_train[, c("date", stationary_dependent_variable, active_var_predictors), drop = FALSE]
+        )
+        list_of_var_performance_metrics = list()
+
+        for (number_of_lags_to_include in 1:number_of_lags_to_try) {
+          var_model = VAR(complete_msa_train_ts, p = number_of_lags_to_include, type = "both")
+          var_model_prediction = predict(var_model, n.ahead = 4, ci = 0.95)
+
+          var_model_forecast = convert_prediction_units(
+            var_model_prediction$fcst[[stationary_dependent_variable]][, "fcst"],
+            fifth_most_recent_dependent_variable_value,
+            stationary_dependent_variable
+          )
+
+          var_performance_metrics = calculate_performance_metrics(
+            var_model_forecast,
+            raw_test_ts,
+            raw_train_ts
+          )
+
+          list_of_var_performance_metrics = append_item_to_list(list_of_var_performance_metrics, var_performance_metrics)
+        }
+
+        best_var_model_lag = select_best_model(list_of_var_performance_metrics)
+        best_var_model_performance_metrics = list_of_var_performance_metrics[[best_var_model_lag]]
+
+        ###### Re-fitting VAR model based on entire 2026 dataset.
+        var_model_name = paste0("VAR(", as.character(best_var_model_lag), ")")
+
+        complete_msa_full_train = msa_full_train[complete.cases(msa_full_train), , drop = FALSE]
+        complete_msa_full_train_ts = convert_df_to_ts(
+          complete_msa_full_train[, c("date", stationary_dependent_variable, active_var_predictors), drop = FALSE]
+        )
+
+        var_model_full = VAR(complete_msa_full_train_ts, p = best_var_model_lag, type = "both")
+        var_model_full_prediction = predict(var_model_full, n.ahead = 4, ci = 0.95)
+
+        var_model_full_forecast = convert_prediction_units(
+          var_model_full_prediction$fcst[[stationary_dependent_variable]][, "fcst"],
+          most_recent_dependent_variable_value,
+          stationary_dependent_variable
+        )
+
+        list_of_predictions = add_predictions(
+          list_of_predictions = list_of_predictions,
+          predictions = var_model_full_forecast,
+          dependent_variable = dependent_variable,
+          var_model_name,
+          region_id
+        )
+
+        list_of_performance_metrics = add_performance_metrics(
+          list_of_performance_metrics = list_of_performance_metrics,
+          performance_metrics = best_var_model_performance_metrics,
+          dependent_variable = dependent_variable,
+          model_name = var_model_name,
+          train_model_name = var_model_name,
+          region_id = region_id
+        )
+
+        tmp_dependent_variable_performance_metrics = add_performance_metrics(
+          list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
+          performance_metrics = best_var_model_performance_metrics,
+          dependent_variable = dependent_variable,
+          model_name = var_model_name,
+          train_model_name = var_model_name,
+          region_id = region_id
+        )
+
+        list_of_variables_used_in_var = add_variables_used_in_var(
+          list_of_variables_used_in_var = list_of_variables_used_in_var,
+          variable_vector = active_var_predictors,
+          dependent_variable = dependent_variable,
+          model_name = var_model_name,
+          region_id = region_id
+        )
+      } else {
+        cat("Skipping VAR for", tbl_name, "-", dependent_variable, "(insufficient complete rows or non-constant predictors)\n")
+      }
+    } else {
+      cat("Skipping VAR for", tbl_name, "-", dependent_variable, "(0 unshifted predictors)\n")
     }
-    
-    best_var_model_lag = select_best_model(list_of_var_performance_metrics)
-    best_var_model_performance_metrics = list_of_var_performance_metrics[[best_var_model_lag]]
-    
-    variables_used_in_var = colnames(complete_msa_train)[-(1:2)] # Used Gemini Hydrogen 4.0 to subset "date" and dependent_variable columns
-    
-    ###### Re-fitting VAR model based on entire 2026 dataset.
-    var_model_name = paste0("VAR(",as.character(best_var_model_lag), ")")
-    
-    complete_msa_full_train = msa_full_train[complete.cases(msa_full_train), , drop = FALSE]
-    complete_msa_full_train_ts = convert_df_to_ts(complete_msa_full_train)
-    
-    var_model_full = VAR(complete_msa_full_train_ts, p = best_var_model_lag, type = "both")
-      
-    var_model_full_prediction = predict(var_model_full, n.ahead = 4, ci = 0.95)
-    
-    var_model_full_forecast = convert_prediction_units(
-      var_model_full_prediction$fcst[[stationary_dependent_variable]][, "fcst"],
-      most_recent_dependent_variable_value,
-      stationary_dependent_variable
-    )
-    
-    list_of_predictions = add_predictions(
-      list_of_predictions = list_of_predictions,
-      predictions = var_model_full_forecast,
-      dependent_variable = dependent_variable,
-      var_model_name,
-      region_id
-    )
-    
-    list_of_performance_metrics = add_performance_metrics(
-      list_of_performance_metrics = list_of_performance_metrics,
-      performance_metrics = best_var_model_performance_metrics,
-      dependent_variable = dependent_variable,
-      model_name = var_model_name,
-      train_model_name = var_model_name,
-      region_id = region_id
-    )
-    
-    tmp_dependent_variable_performance_metrics = add_performance_metrics(
-      list_of_performance_metrics = tmp_dependent_variable_performance_metrics,
-      performance_metrics = best_var_model_performance_metrics,
-      dependent_variable = dependent_variable,
-      model_name = var_model_name,
-      train_model_name = var_model_name,
-      region_id = region_id
-    )
-    
-    list_of_variables_used_in_var = add_variables_used_in_var(
-      list_of_variables_used_in_var = list_of_variables_used_in_var,
-      variable_vector = colnames(complete_msa_train)[-(1:2)],
-      dependent_variable = dependent_variable,
-      model_name = var_model_name,
-      region_id = region_id
-    )
     
     #######################################################################################
     # Fitting DFM models
@@ -1198,6 +1253,7 @@ for (tbl_name in names(city_tables)) {
 }
 
 end_time = Sys.time()
+cat("Done at", end_time, "but started at", start_time)
 ```
 
 ```{r}
@@ -1205,7 +1261,7 @@ list_of_xreg_arima_coefficients
 ```
 
 ```{r}
-list_of_predictions
+list_of_variables_used_in_var
 ```
 
 ```{r}
