@@ -274,6 +274,52 @@ def build_metrics_table_data(region_id: int, dependent_variable: str) -> tuple[l
     return columns, formatted.to_dict(orient="records")
 
 
+def build_best_model_predictors_table(
+    region_id: int,
+    dependent_variable: str,
+    best_model: str | None,
+) -> tuple[str, list[dict], list[dict]] | None:
+    """Return (section_title, columns, rows) if best_model uses Regression, DFM, NNETAR, or VAR."""
+    if not best_model:
+        return None
+
+    model_lower = best_model.lower()
+
+    if "regression" in model_lower:
+        columns = [
+            {"name": "coefficient", "label": "Coefficient", "field": "coefficient", "align": "left", "sortable": True},
+            {"name": "coefficient_value", "label": "Coefficient Value", "field": "coefficient_value", "align": "right", "sortable": True},
+            {"name": "std_error", "label": "Standard Error", "field": "std_error", "align": "right", "sortable": True},
+            {"name": "lags", "label": "Lags", "field": "lags", "align": "right", "sortable": True},
+            {"name": "transformation", "label": "Transformation", "field": "transformation", "align": "left", "sortable": True},
+        ]
+        rows = repo.get_xreg_coefficients(region_id, dependent_variable, best_model)
+        return f"Best Model Predictors — {best_model}", columns, rows
+
+    if "dfm" in model_lower or "nnetar" in model_lower:
+        columns = [
+            {"name": "variable", "label": "Variable", "field": "variable", "align": "left", "sortable": True},
+            {"name": "pc", "label": "Principal Component", "field": "pc", "align": "left", "sortable": True},
+            {"name": "loading", "label": "Loading", "field": "loading", "align": "right", "sortable": True},
+            {"name": "lag", "label": "Lag", "field": "lag", "align": "right", "sortable": True},
+            {"name": "transformation", "label": "Transformation", "field": "transformation", "align": "left", "sortable": True},
+        ]
+        rows = repo.get_important_pc_loadings(region_id, dependent_variable, best_model)
+        return f"Best Model Principal Component Loadings — {best_model}", columns, rows
+
+    # Checked last because DFM model strings also contain "VAR" (e.g., "DFM - 6 PCs, VAR(5)")
+    if "var" in model_lower:
+        columns = [
+            {"name": "variable", "label": "Variable", "field": "variable", "align": "left", "sortable": True},
+            {"name": "lag", "label": "Lag", "field": "lag", "align": "right", "sortable": True},
+            {"name": "transformation", "label": "Transformation", "field": "transformation", "align": "left", "sortable": True},
+        ]
+        rows = repo.get_var_variables(region_id, dependent_variable, best_model)
+        return f"Best Model Predictors — {best_model}", columns, rows
+
+    return None
+
+
 @ui.refreshable
 def render_visualization_controls() -> None:
     """Renders the variable selector and non-NA-bounded historical window slider."""
@@ -325,7 +371,7 @@ def render_visualization_controls() -> None:
 
 @ui.refreshable
 def render_visualization_body() -> None:
-    """Re-renders the metadata summary, forecast plot, and performance metrics table."""
+    """Re-renders the metadata summary, forecast plot, performance metrics, and predictor table."""
     clamp_historical_quarters()
     meta = METRO_LOOKUP.get(state.region_id, {})
     city_label = CITY_OPTIONS.get(state.region_id, str(state.region_id))
@@ -378,6 +424,30 @@ def render_visualization_body() -> None:
                 ui.label("No performance metrics available for this series.").classes(
                     "text-sm text-slate-500 italic"
                 )
+
+        # Conditional Best Model Predictors / Variables section (Regression, DFM, NNETAR, or VAR only)
+        predictor_section = build_best_model_predictors_table(
+            state.region_id,
+            state.dependent_variable,
+            best_model,
+        )
+        if predictor_section is not None:
+            section_title, pred_cols, pred_rows = predictor_section
+            with ui.card().classes("w-full p-4"):
+                ui.label(section_title).classes(
+                    "text-base font-semibold text-slate-800 mb-2"
+                )
+                if pred_rows:
+                    ui.table(
+                        columns=pred_cols,
+                        rows=pred_rows,
+                        row_key="_row_id",
+                        pagination=15,
+                    ).classes("w-full")
+                else:
+                    ui.label("No predictor records found for the selected best model.").classes(
+                        "text-sm text-slate-500 italic"
+                    )
 
 
 def refresh_all_outputs() -> None:
