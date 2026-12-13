@@ -158,6 +158,12 @@ check_stationarity = function(variable_xts){
   test_statistic = kpss_summary@teststat
   
   one_percent_critical_value = kpss_summary@cval[, "1pct"]
+  
+  # This guard shouldn't be triggered, but this is just in case a constant series slips through and the test doesn't work. If the test doesn't work, consider the series to be stationary by default (used Gemini Hydrogen 4.0)
+  if (is.na(test_statistic) || is.na(one_percent_critical_value)) {
+    return(TRUE)
+  }
+  
   if (test_statistic >= one_percent_critical_value){
     variable_is_stationary = FALSE
   }
