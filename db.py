@@ -12,12 +12,42 @@ ALLOWED_DEPENDENT_VARIABLES: set[str] = {
     "multifamily_rental_price",
 }
 
+MODEL_TYPE_ORDER: list[str] = [
+    "Regression with ARIMA",
+    "ARIMA",
+    "State Space Model - Level",
+    "State Space Model - Trend",
+    "Dynamic Factor Model",
+    "Neural Network Autoregressive",
+    "VAR",
+]
+
 ARMA_COEFF_PATTERN = re.compile(r"(?:sma|ma|sar|ar)\d+", re.IGNORECASE)
 
 
 def load_config(config_path: str = "config_template.toml") -> dict:
     with open(Path(config_path), "rb") as f:
         return tomllib.load(f)
+
+
+def classify_model_type(model_str: str) -> str:
+    """Map raw model string from best_models into one of the seven canonical model families."""
+    m = str(model_str).lower()
+    if "regression with arima" in m:
+        return "Regression with ARIMA"
+    if "arima" in m and "regression" not in m:
+        return "ARIMA"
+    if "state space model (structts) - level" in m:
+        return "State Space Model - Level"
+    if "state space model (structts) - trend" in m:
+        return "State Space Model - Trend"
+    if "dfm" in m:
+        return "Dynamic Factor Model"
+    if "nnetar" in m:
+        return "Neural Network Autoregressive"
+    if "var" in m and "dfm" not in m:
+        return "VAR"
+    return str(model_str)
 
 
 def parse_predictor_string(raw_name: str, fred_lookup: dict[str, str]) -> tuple[str, int | None, str]:
@@ -38,7 +68,26 @@ def parse_predictor_string(raw_name: str, fred_lookup: dict[str, str]) -> tuple[
     else:
         cleaned = re.sub(r"_lag\d+", "", raw_name)
         cleaned = cleaned.replace("_first_difference", "").replace("_growth_rate", "")
-        words = cleaned.replace("_", " ").split()
+
+        # Apply variable-table delimiter and acronym replacements
+        cleaned = cleaned.replace("_sa_", " ")
+        cleaned = re.sub(r"_sa$", " ", cleaned)
+        cleaned = cleaned.replace("_pit_", " PIT ")
+        cleaned = cleaned.replace("_cit_", " CIT ")
+        cleaned = cleaned.replace("_gst_", " GST ")
+        cleaned = cleaned.replace("_gst_", " GST ")
+        cleaned = cleaned.replace("UNITS_1_UNIT", "BPS New Privately Owned Housing Units Authorized (1 Unit)")
+        cleaned = cleaned.replace("UNITS_5_UNITS", "BPS New Privately Owned Housing Units Authorized (5 Units)")
+        cleaned = cleaned.replace(".", " ")
+        cleaned = cleaned.replace("_", " ")
+
+        cleaned = re.sub(r"\bpce\b", "PCE", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\brpp\b", "RPP", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\bqcew\b", "QCEW", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\bnahb\b", "NAHB", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\bhmi\b", "HMI", cleaned, flags=re.IGNORECASE)
+
+        words = cleaned.split()
         display_name = " ".join(w[0].upper() + w[1:] if w else "" for w in words)
 
     return display_name, lag_val, transformation
@@ -365,3 +414,116 @@ class HousingRepository:
                 }
             )
         return rows
+
+    def get_best_model_type_counts(self, dependent_variable: str) -> pd.DataFrame:
+        """Count winning models by canonical model family for a given dependent_variable."""
+        if dependent_variable not in ALLOWED_DEPENDENT_VARIABLES:
+            raise ValueError(f"Unsupported dependent_variable: {dependent_variable}")
+
+        query = """
+            SELECT model
+            FROM best_models
+            WHERE dependent_variable = ?
+        """
+        with sqlite3.connect(self.predictions_db) as conn:
+            df = pd.read_sql_query(query, conn, params=(dependent_variable,))
+
+        counts: dict[str, int] = {label: 0 for label in MODEL_TYPE_ORDER}
+        if not df.empty:
+            for model_str in df["model"].dropna():
+                label = classify_model_type(str(model_str))
+                counts[label] = counts.get(label, 0) + 1
+
+        result = pd.DataFrame(
+            [{"model_type": k, "count": v} for k, v in counts.items()]
+        )
+        result = result.sort_values(["count", "model_type"], ascending=[False, True]).reset_index(drop=True)
+        return result
+
+    def get_best_model_variable_usage(self, dependent_variable: str) -> pd.DataFrame:
+        """Count total predictor appearances across PCs, VAR variables, and XREG ARIMA for winning models."""
+        if dependent_variable not in ALLOWED_DEPENDENT_VARIABLES:
+            raise ValueError(f"Unsupported dependent_variable: {dependent_variable}")
+
+        with sqlite3.connect(self.predictions_db) as conn:
+            best_df = pd.read_sql_query(
+                """
+                SELECT region_id, dependent_variable, model
+                FROM best_models
+                WHERE dependent_variable = ?
+                """,
+                conn,
+                params=(dependent_variable,),
+            )
+            if best_df.empty:
+                return pd.DataFrame(columns=["variable", "count", "pc_count", "var_count", "xreg_count"])
+
+            pc_df = pd.read_sql_query(
+                """
+                SELECT region_id, dependent_variable, model, variable AS raw_var
+                FROM important_pc_loadings
+                WHERE dependent_variable = ?
+                """,
+                conn,
+                params=(dependent_variable,),
+            )
+            var_df = pd.read_sql_query(
+                """
+                SELECT region_id, dependent_variable, model, variable AS raw_var
+                FROM var_variables
+                WHERE dependent_variable = ?
+                """,
+                conn,
+                params=(dependent_variable,),
+            )
+            xreg_df = pd.read_sql_query(
+                """
+                SELECT region_id, dependent_variable, model, coefficient AS raw_var
+                FROM xreg_arima_coefficients
+                WHERE dependent_variable = ?
+                """,
+                conn,
+                params=(dependent_variable,),
+            )
+
+        best_df["region_id"] = best_df["region_id"].astype(int)
+        for tbl in (pc_df, var_df, xreg_df):
+            if not tbl.empty:
+                tbl["region_id"] = tbl["region_id"].astype(int)
+
+        if not xreg_df.empty:
+            xreg_df = xreg_df[
+                ~xreg_df["raw_var"].astype(str).str.contains(ARMA_COEFF_PATTERN)
+                & (xreg_df["raw_var"].astype(str).str.lower() != "drift")
+            ].copy()
+
+        join_keys = ["region_id", "dependent_variable", "model"]
+        matched_pc = pd.merge(best_df, pc_df, on=join_keys, how="inner")
+        matched_var = pd.merge(best_df, var_df, on=join_keys, how="inner")
+        matched_xreg = pd.merge(best_df, xreg_df, on=join_keys, how="inner")
+
+        matched_pc["source"] = "PC"
+        matched_var["source"] = "VAR"
+        matched_xreg["source"] = "XREG"
+
+        combined = pd.concat([matched_pc, matched_var, matched_xreg], ignore_index=True)
+        if combined.empty:
+            return pd.DataFrame(columns=["variable", "count", "pc_count", "var_count", "xreg_count"])
+
+        fred_lookup = self.get_fred_lookup()
+        combined["variable"] = combined["raw_var"].astype(str).apply(
+            lambda raw: parse_predictor_string(raw, fred_lookup)[0]
+        )
+
+        grouped = (
+            combined.groupby("variable", as_index=False)
+            .agg(
+                count=("variable", "size"),
+                pc_count=("source", lambda s: int((s == "PC").sum())),
+                var_count=("source", lambda s: int((s == "VAR").sum())),
+                xreg_count=("source", lambda s: int((s == "XREG").sum())),
+            )
+            .sort_values(["count", "variable"], ascending=[False, True])
+            .reset_index(drop=True)
+        )
+        return grouped
