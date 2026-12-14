@@ -681,3 +681,272 @@ class HousingRepository:
         )
         multi_category_matches.sort(key=lambda item: item[0])
         return consolidated_df, multi_category_matches
+    
+    def get_forecast_quarters(self) -> list[str]:
+        """Return ordered distinct forecast quarter labels >= forecast_date."""
+        query = """
+            SELECT DISTINCT date
+            FROM predictions
+            WHERE date IS NOT NULL
+            ORDER BY date ASC
+        """
+        with sqlite3.connect(self.predictions_db) as conn:
+            df = pd.read_sql_query(query, conn)
+        if df.empty:
+            return []
+
+        dts = pd.to_datetime(df["date"])
+        cutoff_dt = pd.to_datetime(self.forecast_date)
+        dts = dts[dts >= cutoff_dt]
+
+        seen: list[str] = []
+        for ts in dts:
+            q_label = f"{ts.year} Q{ts.quarter}"
+            if q_label not in seen:
+                seen.append(q_label)
+        return seen
+
+    def get_metro_comparison_dataset(self) -> dict:
+        """Compute all-metro values, global min/max ranges, and historical series for Compare Metros."""
+        with sqlite3.connect(self.housing_db) as housing_conn:
+            metros_df = pd.read_sql_query(
+                """
+                SELECT city, state, state_full, region_id, population_fred
+                FROM metro_mappings
+                ORDER BY city ASC, state ASC
+                """,
+                housing_conn,
+            )
+            ko_df = pd.read_sql_query(
+                """
+                SELECT LOWER(TRIM(city)) AS city_l,
+                       LOWER(TRIM(state)) AS state_l,
+                       date,
+                       total_crime
+                FROM known_offenses
+                WHERE total_crime IS NOT NULL
+                """,
+                housing_conn,
+            )
+
+            pop_codes = [
+                str(c).strip()
+                for c in metros_df["population_fred"].dropna().unique()
+                if str(c).strip()
+            ]
+            if pop_codes:
+                placeholders = ",".join(["?"] * len(pop_codes))
+                fred_pop_df = pd.read_sql_query(
+                    f"""
+                    SELECT TRIM(series_code) AS series_code, date, value
+                    FROM fred_data
+                    WHERE value IS NOT NULL AND TRIM(series_code) IN ({placeholders})
+                    """,
+                    housing_conn,
+                    params=pop_codes,
+                )
+            else:
+                fred_pop_df = pd.DataFrame(columns=["series_code", "date", "value"])
+
+        with sqlite3.connect(self.predictions_db) as pred_conn:
+            best_preds_df = pd.read_sql_query(
+                """
+                SELECT p.region_id, p.dependent_variable, p.date, p.predicted_value
+                FROM predictions p
+                INNER JOIN best_models bm
+                    ON p.region_id = bm.region_id
+                   AND p.dependent_variable = bm.dependent_variable
+                   AND p.model = bm.model
+                WHERE p.predicted_value IS NOT NULL
+                """,
+                pred_conn,
+            )
+
+            insuff_df = pd.read_sql_query(
+                "SELECT region_id, dependent_variable FROM insufficient_data",
+                pred_conn,
+            )
+
+        metros_df["region_id"] = metros_df["region_id"].astype(int)
+        metros_df["city_l"] = metros_df["city"].astype(str).str.strip().str.lower()
+        metros_df["state_l"] = metros_df["state"].astype(str).str.strip().str.lower()
+
+        # 1. Best-model forecasted prices across all metros (excluding insufficient_data pairs)
+        insuff_pairs = set(
+            zip(insuff_df["region_id"].astype(int), insuff_df["dependent_variable"].astype(str))
+        )
+        forecast_lookup: dict[tuple[int, str, str], float] = {}
+        forecast_all_values: dict[tuple[str, str], list[float]] = {}
+
+        if not best_preds_df.empty:
+            best_preds_df["dt"] = pd.to_datetime(best_preds_df["date"])
+            cutoff_dt = pd.to_datetime(self.forecast_date)
+            best_preds_df = best_preds_df[best_preds_df["dt"] >= cutoff_dt].copy()
+            best_preds_df["quarter"] = best_preds_df["dt"].apply(
+                lambda ts: f"{ts.year} Q{ts.quarter}"
+            )
+            for _, row in best_preds_df.iterrows():
+                rid = int(row["region_id"])
+                dep_var = str(row["dependent_variable"])
+                if (rid, dep_var) in insuff_pairs:
+                    continue
+                q_str = str(row["quarter"])
+                val = float(row["predicted_value"])
+                forecast_lookup[(rid, dep_var, q_str)] = val
+                forecast_all_values.setdefault((dep_var, q_str), []).append(val)
+
+        # 2. Total Crime per 100,000 (only years with 4 complete quarters; population * 1,000)
+        pop_by_series_year: dict[tuple[str, int], float] = {}
+        latest_pop_by_series: dict[str, float] = {}
+        if not fred_pop_df.empty:
+            fred_pop_df["dt"] = pd.to_datetime(fred_pop_df["date"])
+            fred_pop_df["year"] = fred_pop_df["dt"].dt.year
+            fred_pop_df = fred_pop_df.sort_values("dt")
+            for _, row in fred_pop_df.iterrows():
+                s_code = str(row["series_code"])
+                yr = int(row["year"])
+                val = float(row["value"])
+                pop_by_series_year[(s_code, yr)] = val
+                latest_pop_by_series[s_code] = val
+
+        crime_annual_by_city: dict[tuple[str, str], list[tuple[int, float]]] = {}
+        if not ko_df.empty:
+            ko_df["dt"] = pd.to_datetime(ko_df["date"])
+            ko_df["year"] = ko_df["dt"].dt.year
+            ko_df["q_num"] = ko_df["dt"].dt.quarter
+            grouped_crime = (
+                ko_df.groupby(["city_l", "state_l", "year"], as_index=False)
+                .agg(
+                    quarter_count=("q_num", "nunique"),
+                    annual_total_crime=("total_crime", "sum"),
+                )
+            )
+            complete_crime = grouped_crime[grouped_crime["quarter_count"] == 4].sort_values("year")
+            for _, row in complete_crime.iterrows():
+                key = (str(row["city_l"]), str(row["state_l"]))
+                crime_annual_by_city.setdefault(key, []).append(
+                    (int(row["year"]), float(row["annual_total_crime"]))
+                )
+
+        # 3. Per-metro metrics from city_data.db + global all-metro min/max tracking
+        metro_metrics: dict[int, dict] = {}
+        crime_latest_vals: list[float] = []
+        rpp_latest_vals: list[float] = []
+        delay_latest_vals: list[float] = []
+        unemp_latest_vals: list[float] = []
+
+        with sqlite3.connect(self.city_db) as city_conn:
+            for _, m_row in metros_df.iterrows():
+                rid = int(m_row["region_id"])
+                city_l = str(m_row["city_l"])
+                state_l = str(m_row["state_l"])
+                pop_code = (
+                    str(m_row["population_fred"]).strip()
+                    if pd.notna(m_row["population_fred"])
+                    else ""
+                )
+
+                crime_rate_series: list[tuple[int, float]] = []
+                for yr, total_crimes in crime_annual_by_city.get((city_l, state_l), []):
+                    pop_thousands = pop_by_series_year.get(
+                        (pop_code, yr),
+                        latest_pop_by_series.get(pop_code),
+                    )
+                    if pop_thousands is not None and pop_thousands > 0:
+                        true_population = pop_thousands * 1000.0
+                        rate_per_100k = (total_crimes / true_population) * 100_000.0
+                        crime_rate_series.append((yr, rate_per_100k))
+
+                latest_crime = crime_rate_series[-1] if crime_rate_series else None
+                if latest_crime is not None:
+                    crime_latest_vals.append(latest_crime[1])
+
+                table_name = self.resolve_city_table_name(rid) or self.build_city_table_name(
+                    str(m_row["city"]), str(m_row["state"]), rid
+                )
+                rpp_series: list[tuple[int, float]] = []
+                delay_series: list[tuple[int, float]] = []
+                unemp_series: list[tuple[str, float]] = []
+
+                try:
+                    city_df = pd.read_sql_query(
+                        f"""
+                        SELECT date,
+                               rpp_all_items_value,
+                               annual_hours_of_delay_per_auto_commuter,
+                               unemployment_rate_avg
+                        FROM "{table_name}"
+                        ORDER BY date ASC
+                        """,
+                        city_conn,
+                    )
+                except Exception:
+                    city_df = pd.DataFrame()
+
+                if not city_df.empty:
+                    city_df["dt"] = pd.to_datetime(city_df["date"])
+                    city_df = city_df.sort_values("dt")
+                    q1_df = city_df[city_df["dt"].dt.month == 1]
+
+                    rpp_valid = q1_df.dropna(subset=["rpp_all_items_value"])
+                    rpp_series = [
+                        (int(ts.year), float(val))
+                        for ts, val in zip(rpp_valid["dt"], rpp_valid["rpp_all_items_value"])
+                    ]
+
+                    delay_valid = q1_df.dropna(subset=["annual_hours_of_delay_per_auto_commuter"])
+                    delay_series = [
+                        (int(ts.year), float(val))
+                        for ts, val in zip(
+                            delay_valid["dt"],
+                            delay_valid["annual_hours_of_delay_per_auto_commuter"],
+                        )
+                    ]
+
+                    unemp_valid = city_df.dropna(subset=["unemployment_rate_avg"])
+                    for ts, raw_val in zip(
+                        unemp_valid["dt"], unemp_valid["unemployment_rate_avg"]
+                    ):
+                        val_float = float(raw_val)
+                        pct_val = val_float * 100.0 if val_float <= 1.0 else val_float
+                        q_label = f"{ts.year} Q{ts.quarter}"
+                        unemp_series.append((q_label, pct_val))
+
+                latest_rpp = rpp_series[-1] if rpp_series else None
+                latest_delay = delay_series[-1] if delay_series else None
+                latest_unemp = unemp_series[-1] if unemp_series else None
+
+                if latest_rpp is not None:
+                    rpp_latest_vals.append(latest_rpp[1])
+                if latest_delay is not None:
+                    delay_latest_vals.append(latest_delay[1])
+                if latest_unemp is not None:
+                    unemp_latest_vals.append(latest_unemp[1])
+
+                metro_metrics[rid] = {
+                    "crime_latest": latest_crime,
+                    "crime_series": crime_rate_series,
+                    "rpp_latest": latest_rpp,
+                    "rpp_series": rpp_series,
+                    "delay_latest": latest_delay,
+                    "delay_series": delay_series,
+                    "unemp_latest": latest_unemp,
+                    "unemp_series": unemp_series,
+                }
+
+        def _min_max(vals: list[float]) -> tuple[float | None, float | None]:
+            return (min(vals), max(vals)) if vals else (None, None)
+
+        return {
+            "forecasts": forecast_lookup,
+            "forecast_ranges": {
+                key: _min_max(vals) for key, vals in forecast_all_values.items()
+            },
+            "static_ranges": {
+                "crime_per_100k": _min_max(crime_latest_vals),
+                "rpp_all_items": _min_max(rpp_latest_vals),
+                "delay_hours": _min_max(delay_latest_vals),
+                "unemployment_pct": _min_max(unemp_latest_vals),
+            },
+            "metros": metro_metrics,
+        }
