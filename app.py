@@ -20,6 +20,7 @@ DEFAULT_HISTORICAL_QUARTERS = 8  # 2 years (8 quarters) before the forecast
 class AppState:
     region_id: int = 394312  # Default: Albuquerque, NM
     dependent_variable: str = "single_family_home_price"
+    predictor_dependent_variable: str = "single_family_home_price"
     historical_quarters: int = DEFAULT_HISTORICAL_QUARTERS
     retirement_contribution_pct: float = 15.0
     debt_repayment_amt: float = 1200.0
@@ -320,6 +321,135 @@ def build_best_model_predictors_table(
     return None
 
 
+def build_model_type_counts_figure(dependent_variable: str) -> go.Figure:
+    """Horizontal descending bar chart of winning model counts by model family."""
+    var_label = VARIABLE_OPTIONS.get(dependent_variable, dependent_variable)
+    df = repo.get_best_model_type_counts(dependent_variable)
+
+    if df.empty or int(df["count"].sum()) == 0:
+        fig = go.Figure()
+        fig.add_annotation(
+            text="No Best Model Data Available",
+            xref="paper",
+            yref="paper",
+            x=0.5,
+            y=0.5,
+            showarrow=False,
+            font=dict(size=20, color="#64748b"),
+        )
+        fig.update_layout(
+            title=f"Best Model Counts by Model Type — {var_label}",
+            template="plotly_white",
+            xaxis=dict(visible=False),
+            yaxis=dict(visible=False),
+        )
+        return fig
+
+    max_count = int(df["count"].max())
+    fig = go.Figure(
+        go.Bar(
+            x=df["count"],
+            y=df["model_type"],
+            orientation="h",
+            text=df["count"],
+            textposition="outside",
+            cliponaxis=False,
+            marker=dict(color="#2563eb"),
+            hovertemplate="<b>%{y}</b><br>Best Model Count: %{x}<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        title=f"Best Model Counts by Model Type — {var_label} ({int(df['count'].sum())} Metros)",
+        template="plotly_white",
+        xaxis=dict(
+            title="Number of Metros Selected as Best Model",
+            range=[0, max(1, max_count * 1.15)],
+            tickformat=",d",
+        ),
+        yaxis=dict(
+            title="Model Type",
+            autorange="reversed",
+            automargin=True,
+        ),
+        margin=dict(l=220, r=40, t=60, b=50),
+        height=380,
+    )
+    return fig
+
+
+def build_variable_usage_figure(dependent_variable: str) -> tuple[go.Figure, int]:
+    """Horizontal descending bar chart of total predictor appearances across best models."""
+    var_label = VARIABLE_OPTIONS.get(dependent_variable, dependent_variable)
+    df = repo.get_best_model_variable_usage(dependent_variable)
+
+    if df.empty:
+        fig = go.Figure()
+        fig.add_annotation(
+            text="No Predictor Usage Data Available",
+            xref="paper",
+            yref="paper",
+            x=0.5,
+            y=0.5,
+            showarrow=False,
+            font=dict(size=20, color="#64748b"),
+        )
+        fig.update_layout(
+            title=f"Predictor Appearances in Best Models — {var_label}",
+            template="plotly_white",
+            xaxis=dict(visible=False),
+            yaxis=dict(visible=False),
+            height=360,
+        )
+        return fig, 360
+
+    max_count = int(df["count"].max())
+    chart_height = max(520, len(df) * 26 + 140)
+    custom_breakdown = list(zip(df["pc_count"], df["var_count"], df["xreg_count"]))
+
+    fig = go.Figure(
+        go.Bar(
+            x=df["count"],
+            y=df["variable"],
+            orientation="h",
+            text=df["count"],
+            textposition="outside",
+            cliponaxis=False,
+            customdata=custom_breakdown,
+            marker=dict(color="#0f766e"),
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "Total Appearances: %{x}<br>"
+                "PC Loadings (DFM/NNETAR): %{customdata[0]} | "
+                "VAR: %{customdata[1]} | "
+                "XREG ARIMA: %{customdata[2]}"
+                "<extra></extra>"
+            ),
+        )
+    )
+    fig.update_layout(
+        title=(
+            f"Predictor Appearances in Best Models — {var_label} "
+            f"({len(df)} Unique Predictors, {int(df['count'].sum())} Total Appearances)"
+        ),
+        template="plotly_white",
+        xaxis=dict(
+            title="Total Appearances in Best Models (PCs + VAR + XREG ARIMA)",
+            range=[0, max(1, max_count * 1.12)],
+            tickformat=",d",
+            side="top",
+        ),
+        yaxis=dict(
+            title="Predictor Variable",
+            autorange="reversed",
+            automargin=True,
+            tickfont=dict(size=11),
+        ),
+        margin=dict(l=320, r=45, t=95, b=40),
+        height=chart_height,
+    )
+    return fig, chart_height
+
+
 @ui.refreshable
 def render_visualization_controls() -> None:
     """Renders the variable selector and non-NA-bounded historical window slider."""
@@ -450,6 +580,45 @@ def render_visualization_body() -> None:
                     )
 
 
+@ui.refreshable
+def render_predictor_usage_controls() -> None:
+    """Renders the dependent variable selector for the Predictor Usage tab."""
+    with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
+        with ui.row().classes("w-full items-center flex-wrap gap-6"):
+            def on_predictor_var_change(e) -> None:
+                if e.value is not None:
+                    state.predictor_dependent_variable = str(e.value)
+                    render_predictor_usage_body.refresh()
+
+            ui.select(
+                options=VARIABLE_OPTIONS,
+                value=state.predictor_dependent_variable,
+                label="Dependent Variable",
+                on_change=on_predictor_var_change,
+            ).classes("w-72 bg-white")
+
+            ui.label(
+                "Aggregates winning model counts and predictor appearances across all metro areas."
+            ).classes("text-xs text-slate-500")
+
+
+@ui.refreshable
+def render_predictor_usage_body() -> None:
+    """Renders the best-model count bar chart and total predictor appearance bar chart."""
+    with ui.column().classes("w-full gap-4"):
+        with ui.card().classes("w-full p-4"):
+            model_counts_fig = build_model_type_counts_figure(
+                state.predictor_dependent_variable
+            )
+            ui.plotly(model_counts_fig).classes("w-full h-[380px]")
+
+        with ui.card().classes("w-full p-4"):
+            var_usage_fig, chart_height = build_variable_usage_figure(
+                state.predictor_dependent_variable
+            )
+            ui.plotly(var_usage_fig).classes("w-full").style(f"height: {chart_height}px;")
+
+
 def refresh_all_outputs() -> None:
     """Centralized refresh hook called whenever sidebar inputs change."""
     render_visualization_controls.refresh()
@@ -552,11 +721,9 @@ with ui.tab_panels(tabs, value=viz_tab).classes("w-full p-4"):
             ui.label("Placeholder for housing affordability calculations.").classes("text-slate-500")
 
     with ui.tab_panel(predictor_tab):
-        with ui.card().classes("w-full p-6"):
-            ui.label("Predictor Usage").classes("text-lg font-semibold")
-            ui.label("Placeholder for predictor usage and feature selection diagnostics.").classes(
-                "text-slate-500"
-            )
+        with ui.column().classes("w-full gap-4"):
+            render_predictor_usage_controls()
+            render_predictor_usage_body()
 
     with ui.tab_panel(report_tab):
         with ui.card().classes("w-full p-6"):
