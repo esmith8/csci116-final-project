@@ -37,6 +37,7 @@ class AppState:
     retirement_contribution_pct: float = 15.0
     debt_repayment_amt: float = 1200.0
     everything_else_pct: float = 25.0
+    effective_tax_rate_pct: float = 30.0
 
 
 repo = HousingRepository("config_template.toml")
@@ -126,6 +127,27 @@ def calculate_minimum_after_tax_income(
     return (monthly_housing_payment + fixed_costs) / remaining_share
 
 
+def calculate_minimum_pre_tax_income(
+    monthly_after_tax_income: float | None,
+    effective_tax_rate_pct: float,
+) -> float | None:
+    """Gross up monthly after-tax income by effective tax rate; returns None if tax rate >= 100%."""
+    if monthly_after_tax_income is None:
+        return None
+    net_keep_share = 1.0 - (effective_tax_rate_pct / 100.0)
+    if net_keep_share <= 0:
+        return None
+    return monthly_after_tax_income / net_keep_share
+
+
+def format_monthly_and_annual_income(monthly_income: float | None) -> str:
+    """Format monthly income alongside its annualized (12x) amount."""
+    if monthly_income is None:
+        return "N/A"
+    annual_income = monthly_income * 12.0
+    return f"${annual_income:,.2f}/yr (${monthly_income:,.2f}/mo)"
+
+
 def build_affordability_table_data(
     region_id: int,
     dependent_variable: str,
@@ -170,7 +192,8 @@ def build_affordability_table_data(
 
     forecast_row: dict = {"_row_id": "forecast_price", "metric": "Forecasted Price"}
     payment_row: dict = {"_row_id": "monthly_payment", "metric": "Estimated Monthly Payment"}
-    income_row: dict = {"_row_id": "min_income", "metric": "Minimum Monthly After-Tax Income"}
+    after_tax_row: dict = {"_row_id": "min_after_tax_income", "metric": "Minimum After-Tax Income"}
+    pre_tax_row: dict = {"_row_id": "min_pre_tax_income", "metric": "Estimated Minimum Pre-Tax Income"}
 
     for idx, price in enumerate(prices):
         col_key = f"q_{idx}"
@@ -186,15 +209,25 @@ def build_affordability_table_data(
         else:
             monthly_housing_cost = price
 
-        min_income = calculate_minimum_after_tax_income(
+        min_after_tax_monthly = calculate_minimum_after_tax_income(
             monthly_housing_payment=monthly_housing_cost,
             fixed_costs=state.debt_repayment_amt,
             retirement_pct=state.retirement_contribution_pct,
             everything_else_pct=state.everything_else_pct,
         )
-        income_row[col_key] = f"${min_income:,.2f}" if min_income is not None else "N/A"
+        min_pre_tax_monthly = calculate_minimum_pre_tax_income(
+            monthly_after_tax_income=min_after_tax_monthly,
+            effective_tax_rate_pct=state.effective_tax_rate_pct,
+        )
 
-    rows = [forecast_row, payment_row, income_row] if is_home else [forecast_row, income_row]
+        after_tax_row[col_key] = format_monthly_and_annual_income(min_after_tax_monthly)
+        pre_tax_row[col_key] = format_monthly_and_annual_income(min_pre_tax_monthly)
+
+    rows = (
+        [forecast_row, payment_row, after_tax_row, pre_tax_row]
+        if is_home
+        else [forecast_row, after_tax_row, pre_tax_row]
+    )
     return best_model, None, columns, rows
 
 
@@ -630,6 +663,65 @@ def build_variable_usage_figure(
     return fig, chart_height, multi_category_matches
 
 
+def render_welcome_tab() -> None:
+    """Renders the Welcome tab with templated Motivation and Navigation sections."""
+    subsequent_tabs: list[tuple[str, str]] = [
+        (
+            "Home/Rental Forecasts",
+            "Template: Describe how to inspect historical series, quarterly forecasts, model accuracy metrics, and best-model predictors for a selected metro area.",
+        ),
+        (
+            "Compare Metros",
+            "Template: Describe how to compare housing and rental price trajectories across multiple metropolitan areas.",
+        ),
+        (
+            "Affordability Analysis",
+            "Template: Describe how monthly housing payments, minimum after-tax income, and estimated minimum pre-tax income are computed from the sidebar budget inputs.",
+        ),
+        (
+            "Model Analysis",
+            "Template: Describe the cross-metro best-model family counts and predictor appearance breakdowns.",
+        ),
+        (
+            "Written Report",
+            "Template: Describe the written forecast summaries and analytical findings.",
+        ),
+        (
+            "Citations/Disclaimers",
+            "Template: Describe the data sources, modeling assumptions, and analytical disclaimers.",
+        ),
+    ]
+
+    with ui.column().classes("w-full gap-4"):
+        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-6"):
+            ui.label("Welcome to the Metro Housing Forecast & Affordability Dashboard").classes(
+                "text-2xl font-bold text-slate-900 mb-1"
+            )
+            ui.label(
+                "Template: Add a brief introductory overview of the dashboard here."
+            ).classes("text-sm text-slate-600")
+
+        with ui.card().classes("w-full p-6"):
+            ui.label("Motivation").classes("text-xl font-bold text-slate-800 mb-2")
+            ui.separator().classes("mb-3")
+            ui.label(
+                "Template: Add your project motivation, background, and objectives here."
+            ).classes("text-sm text-slate-600 leading-relaxed")
+
+        with ui.card().classes("w-full p-6"):
+            ui.label("Navigation").classes("text-xl font-bold text-slate-800 mb-2")
+            ui.separator().classes("mb-3")
+            ui.label(
+                "Template: Add an overview of the sidebar inputs and how to navigate the dashboard tabs below."
+            ).classes("text-sm text-slate-600 mb-4")
+
+            with ui.column().classes("w-full gap-4"):
+                for tab_title, placeholder_text in subsequent_tabs:
+                    with ui.column().classes("w-full gap-1 pl-3 border-l-2 border-blue-600"):
+                        ui.label(tab_title).classes("text-base font-semibold text-slate-800")
+                        ui.label(placeholder_text).classes("text-sm text-slate-600 leading-relaxed")
+
+
 @ui.refreshable
 def render_visualization_controls() -> None:
     """Renders the variable selector and non-NA-bounded historical window slider."""
@@ -805,7 +897,8 @@ def render_affordability_analysis() -> None:
                 f"Active Monthly Budget Parameters — Fixed Costs: ${state.debt_repayment_amt:,.2f}/mo  |  "
                 f"Roth Retirement / Savings: {state.retirement_contribution_pct:.1f}%  |  "
                 f"Everything Else: {state.everything_else_pct:.1f}%  |  "
-                f"Available Housing + Fixed-Cost Share: {remaining_income_pct:.1f}%"
+                f"Available Housing + Fixed-Cost Share: {remaining_income_pct:.1f}%  |  "
+                f"Effective Tax Rate: {state.effective_tax_rate_pct:.1f}%"
             ).classes("text-xs text-slate-600 mt-1")
 
             # Note on state-matched property tax city
@@ -835,6 +928,15 @@ def render_affordability_analysis() -> None:
                         "leaving no remaining after-tax income share for housing and fixed costs."
                     ).classes("text-xs font-medium text-red-800")
 
+            if state.effective_tax_rate_pct >= 100:
+                with ui.card().classes(
+                    "w-full bg-red-50 border border-red-200 shadow-none px-3 py-2 mt-2"
+                ):
+                    ui.label(
+                        "Warning: Effective Tax Rate (%) is 100% or greater, so Estimated Minimum Pre-Tax Income "
+                        "cannot be computed."
+                    ).classes("text-xs font-medium text-red-800")
+
         # Four Dependent Variable Affordability Tables
         for dep_var, var_label in VARIABLE_OPTIONS.items():
             best_model, status_msg, columns, rows = build_affordability_table_data(
@@ -862,7 +964,7 @@ def render_affordability_analysis() -> None:
 
         # Bottom Methodology Write-Up
         with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
-            ui.label("Methodology: Monthly Home Payment & Minimum After-Tax Income Estimation").classes(
+            ui.label("Methodology: Monthly Home Payment & Minimum Income Estimation").classes(
                 "text-sm font-bold text-slate-800 mb-1"
             )
             ui.label(
@@ -876,7 +978,9 @@ def render_affordability_analysis() -> None:
                 "(3) Monthly Maintenance & Utilities, estimated at 1.5% of the forecasted home price annually (0.015 × P / 12). "
                 "For both home purchases and monthly rentals, Minimum After-Tax Income is calculated by adding user-specified "
                 "monthly Fixed Costs to the monthly housing payment (or forecasted monthly rent) and dividing by the remaining "
-                "after-tax budget share: 1 − (Retirement % + Everything Else %) / 100."
+                "after-tax budget share: 1 − (Retirement % + Everything Else %) / 100. "
+                "Estimated Minimum Pre-Tax Income is then derived by dividing Minimum After-Tax Income by "
+                "1 − (Effective Tax Rate % / 100), and both monthly and annualized (12×) figures are displayed."
             ).classes("text-xs text-slate-600 leading-relaxed")
 
 
@@ -1028,11 +1132,27 @@ with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0")
         on_change=on_other_change,
     ).classes("w-full")
 
+    def on_effective_tax_change(e) -> None:
+        state.effective_tax_rate_pct = float(e.value or 0.0)
+        refresh_all_outputs()
+
+    ui.number(
+        label="Effective Tax Rate",
+        value=state.effective_tax_rate_pct,
+        min=0,
+        max=100,
+        step=0.5,
+        suffix="%",
+        format="%.1f",
+        on_change=on_effective_tax_change,
+    ).classes("w-full")
+
 # --- Header & Navigation Tabs ---
 with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2"):
     ui.button(icon="menu", on_click=left_drawer.toggle).props("flat round dense color=white")
     ui.label("Metro Housing Forecast & Affordability Dashboard").classes("text-lg font-bold mr-6")
     with ui.tabs().classes("text-white") as tabs:
+        welcome_tab = ui.tab("Welcome")
         viz_tab = ui.tab("Home/Rental Forecasts")
         compare_tab = ui.tab("Compare Metros")
         affordability_tab = ui.tab("Affordability Analysis")
@@ -1041,7 +1161,10 @@ with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2"):
         citations_tab = ui.tab("Citations/Disclaimers")
 
 # --- Main Tab Panels ---
-with ui.tab_panels(tabs, value=viz_tab).classes("w-full p-4"):
+with ui.tab_panels(tabs, value=welcome_tab).classes("w-full p-4"):
+    with ui.tab_panel(welcome_tab):
+        render_welcome_tab()
+
     with ui.tab_panel(viz_tab):
         with ui.column().classes("w-full gap-4"):
             render_visualization_controls()
