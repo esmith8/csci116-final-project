@@ -14,6 +14,11 @@ VARIABLE_OPTIONS: dict[str, str] = {
     "multifamily_rental_price": "Multi Family Rental",
 }
 
+HOME_DEPENDENT_VARIABLES: set[str] = {
+    "condo_co_op_home_price",
+    "single_family_home_price",
+}
+
 PREDICTOR_USAGE_MODES: dict[str, str] = {
     "all": "All Predictors",
     "consolidated": "Consolidated Predictors",
@@ -85,6 +90,112 @@ def format_wrapped_plotly_title(
             for line in sub_lines
         )
     return "<br>".join(lines), len(lines)
+
+
+def calculate_monthly_home_payment(
+    home_price: float,
+    annual_mortgage_rate_pct: float,
+    annual_property_tax_pct: float,
+) -> float:
+    """Estimate monthly home payment: 30-yr 80% LTV P&I + monthly property tax + 1.5% annual maint/util."""
+    loan_amount = home_price * 0.80
+    monthly_interest_rate = (annual_mortgage_rate_pct / 100.0) / 12.0
+    num_payments = 30 * 12
+
+    if monthly_interest_rate > 0:
+        compound_factor = (1.0 + monthly_interest_rate) ** num_payments
+        monthly_pi = loan_amount * (monthly_interest_rate * compound_factor) / (compound_factor - 1.0)
+    else:
+        monthly_pi = loan_amount / num_payments
+
+    monthly_property_tax = (home_price * (annual_property_tax_pct / 100.0)) / 12.0
+    monthly_maintenance_utilities = (home_price * 0.015) / 12.0
+    return monthly_pi + monthly_property_tax + monthly_maintenance_utilities
+
+
+def calculate_minimum_after_tax_income(
+    monthly_housing_payment: float,
+    fixed_costs: float,
+    retirement_pct: float,
+    everything_else_pct: float,
+) -> float | None:
+    """Compute required monthly after-tax income; returns None if allocations >= 100%."""
+    remaining_share = 1.0 - (retirement_pct + everything_else_pct) / 100.0
+    if remaining_share <= 0:
+        return None
+    return (monthly_housing_payment + fixed_costs) / remaining_share
+
+
+def build_affordability_table_data(
+    region_id: int,
+    dependent_variable: str,
+    annual_mortgage_rate_pct: float | None,
+    annual_property_tax_pct: float | None,
+) -> tuple[str | None, str | None, list[dict], list[dict]]:
+    """Build (best_model, status_message, columns, rows) for a single dependent variable."""
+    obs_count = repo.get_insufficient_data_count(region_id, dependent_variable)
+    if obs_count is not None:
+        return None, f"Insufficient Data ({obs_count} Observations, 32 needed)", [], []
+
+    best_model, best_preds = repo.get_best_model_predictions(region_id, dependent_variable)
+    if best_model is None or best_preds.empty:
+        return best_model, "No Forecast Data Available", [], []
+
+    quarters = best_preds["quarter"].tolist()
+    prices = [float(val) for val in best_preds["predicted_value"].tolist()]
+    is_home = dependent_variable in HOME_DEPENDENT_VARIABLES
+
+    if is_home and (annual_mortgage_rate_pct is None or annual_property_tax_pct is None):
+        return best_model, "Missing state property tax rate or MORTGAGE30US rate.", [], []
+
+    columns: list[dict] = [
+        {
+            "name": "metric",
+            "label": "Metric",
+            "field": "metric",
+            "align": "left",
+            "sortable": False,
+        }
+    ]
+    for idx, q_label in enumerate(quarters):
+        columns.append(
+            {
+                "name": f"q_{idx}",
+                "label": q_label,
+                "field": f"q_{idx}",
+                "align": "right",
+                "sortable": False,
+            }
+        )
+
+    forecast_row: dict = {"_row_id": "forecast_price", "metric": "Forecasted Price"}
+    payment_row: dict = {"_row_id": "monthly_payment", "metric": "Estimated Monthly Payment"}
+    income_row: dict = {"_row_id": "min_income", "metric": "Minimum After-Tax Income"}
+
+    for idx, price in enumerate(prices):
+        col_key = f"q_{idx}"
+        forecast_row[col_key] = f"${price:,.2f}"
+
+        if is_home:
+            monthly_housing_cost = calculate_monthly_home_payment(
+                home_price=price,
+                annual_mortgage_rate_pct=float(annual_mortgage_rate_pct),
+                annual_property_tax_pct=float(annual_property_tax_pct),
+            )
+            payment_row[col_key] = f"${monthly_housing_cost:,.2f}"
+        else:
+            monthly_housing_cost = price
+
+        min_income = calculate_minimum_after_tax_income(
+            monthly_housing_payment=monthly_housing_cost,
+            fixed_costs=state.debt_repayment_amt,
+            retirement_pct=state.retirement_contribution_pct,
+            everything_else_pct=state.everything_else_pct,
+        )
+        income_row[col_key] = f"${min_income:,.2f}" if min_income is not None else "N/A"
+
+    rows = [forecast_row, payment_row, income_row] if is_home else [forecast_row, income_row]
+    return best_model, None, columns, rows
 
 
 def build_insufficient_data_figure(obs_count: int, city_label: str, var_label: str) -> go.Figure:
@@ -650,8 +761,128 @@ def render_visualization_body() -> None:
 
 
 @ui.refreshable
+def render_affordability_analysis() -> None:
+    """Renders the Affordability Analysis tab for the currently selected metro and budget parameters."""
+    meta = METRO_LOOKUP.get(state.region_id, {})
+    city_name = str(meta.get("city", "")).strip()
+    state_abbr = str(meta.get("state", "")).strip()
+    city_label = CITY_OPTIONS.get(state.region_id, str(state.region_id))
+
+    tax_info = repo.get_state_property_tax(state_abbr)
+    mortgage_info = repo.get_latest_mortgage_rate()
+
+    tax_rate_pct = tax_info["property_tax_rate_percent_2025"] if tax_info else None
+    tax_city = tax_info["property_tax_city"] if tax_info else None
+    mortgage_rate_pct = mortgage_info["rate_percent"] if mortgage_info else None
+    mortgage_date = mortgage_info["date"] if mortgage_info else None
+
+    remaining_income_pct = 100.0 - (
+        state.retirement_contribution_pct + state.everything_else_pct
+    )
+
+    with ui.column().classes("w-full gap-4"):
+        # Context & Assumptions Summary Card
+        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
+            with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
+                ui.label(
+                    f"Affordability Analysis — {city_label} (region_id: {state.region_id})"
+                ).classes("text-base font-bold text-slate-800")
+
+                rate_parts = []
+                if mortgage_rate_pct is not None:
+                    rate_parts.append(
+                        f"30-Yr Fixed Mortgage (MORTGAGE30US as of {mortgage_date}): {mortgage_rate_pct:.3f}%"
+                    )
+                if tax_rate_pct is not None:
+                    rate_parts.append(
+                        f"2025 Property Tax Rate ({state_abbr}): {tax_rate_pct:.3f}%"
+                    )
+                ui.label("  |  ".join(rate_parts)).classes(
+                    "text-xs font-semibold text-blue-700"
+                )
+
+            ui.label(
+                f"Active Monthly Budget Parameters — Fixed Costs: ${state.debt_repayment_amt:,.2f}/mo  |  "
+                f"Roth Retirement / Savings: {state.retirement_contribution_pct:.1f}%  |  "
+                f"Everything Else: {state.everything_else_pct:.1f}%  |  "
+                f"Available Housing + Fixed-Cost Share: {remaining_income_pct:.1f}%"
+            ).classes("text-xs text-slate-600 mt-1")
+
+            # Note on state-matched property tax city
+            if tax_info is not None:
+                if city_name.lower() != tax_city.lower():
+                    with ui.card().classes(
+                        "w-full bg-amber-50 border border-amber-200 shadow-none px-3 py-2 mt-2"
+                    ):
+                        ui.label(
+                            f"Property Tax Reference Note: Property tax rates are matched by state ({state_abbr}). "
+                            f"Because {city_name} is not the state benchmark municipality in state_mappings, "
+                            f"this analysis uses the {state_abbr} rate of {tax_rate_pct:.3f}% derived from "
+                            f"{tax_city}, {state_abbr}."
+                        ).classes("text-xs text-amber-900")
+                else:
+                    ui.label(
+                        f"Property Tax Reference Note: Matched to {state_abbr}; the benchmark city "
+                        f"({tax_city}, {state_abbr}, {tax_rate_pct:.3f}%) matches the selected metro."
+                    ).classes("text-xs text-slate-500 mt-1")
+
+            if remaining_income_pct <= 0:
+                with ui.card().classes(
+                    "w-full bg-red-50 border border-red-200 shadow-none px-3 py-2 mt-2"
+                ):
+                    ui.label(
+                        "Warning: Roth Retirement / Savings (%) plus Everything Else (%) is 100% or greater, "
+                        "leaving no remaining after-tax income share for housing and fixed costs."
+                    ).classes("text-xs font-medium text-red-800")
+
+        # Four Dependent Variable Affordability Tables
+        for dep_var, var_label in VARIABLE_OPTIONS.items():
+            best_model, status_msg, columns, rows = build_affordability_table_data(
+                region_id=state.region_id,
+                dependent_variable=dep_var,
+                annual_mortgage_rate_pct=mortgage_rate_pct,
+                annual_property_tax_pct=tax_rate_pct,
+            )
+            with ui.card().classes("w-full p-4"):
+                with ui.row().classes("w-full justify-between items-center flex-wrap gap-2 mb-2"):
+                    ui.label(var_label).classes("text-base font-semibold text-slate-800")
+                    if best_model:
+                        ui.label(f"Best Model: {best_model}").classes(
+                            "text-xs font-medium text-slate-500"
+                        )
+
+                if status_msg is not None:
+                    ui.label(status_msg).classes("text-sm text-amber-800 italic")
+                else:
+                    ui.table(
+                        columns=columns,
+                        rows=rows,
+                        row_key="_row_id",
+                    ).props("flat bordered hide-bottom").classes("w-full")
+
+        # Bottom Methodology Write-Up
+        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
+            ui.label("Methodology: Monthly Home Payment & Minimum After-Tax Income Estimation").classes(
+                "text-sm font-bold text-slate-800 mb-1"
+            )
+            ui.label(
+                "For home purchase series (Condo / Co-op and Single Family Homes), the Estimated Monthly Payment "
+                "combines three components derived from each quarter's forecasted home price (P): "
+                "(1) Monthly Principal & Interest on a 30-year (360-month) fixed-rate loan assuming a 20% down payment "
+                "(loan principal = 0.80 × P) using the latest Freddie Mac 30-Year Fixed Rate Mortgage Average "
+                "(MORTGAGE30US) divided by 12; "
+                "(2) Estimated Monthly Property Taxes, computed from the state-level 2025 effective property tax rate "
+                "(property_tax_rate_percent_2025 from state_mappings) applied to the forecasted home price and divided by 12; and "
+                "(3) Monthly Maintenance & Utilities, estimated at 1.5% of the forecasted home price annually (0.015 × P / 12). "
+                "For both home purchases and monthly rentals, Minimum After-Tax Income is calculated by adding user-specified "
+                "monthly Fixed Costs to the monthly housing payment (or forecasted monthly rent) and dividing by the remaining "
+                "after-tax budget share: 1 − (Retirement % + Everything Else %) / 100."
+            ).classes("text-xs text-slate-600 leading-relaxed")
+
+
+@ui.refreshable
 def render_predictor_usage_controls() -> None:
-    """Renders the dependent variable selector for the Predictor Usage tab."""
+    """Renders the dependent variable selector for the Model Analysis tab."""
     with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
         with ui.row().classes("w-full items-center flex-wrap gap-6"):
             def on_predictor_var_change(e) -> None:
@@ -728,6 +959,7 @@ def refresh_all_outputs() -> None:
     """Centralized refresh hook called whenever sidebar inputs change."""
     render_visualization_controls.refresh()
     render_visualization_body.refresh()
+    render_affordability_analysis.refresh()
 
 
 # --- Persistent Left Sidebar (breakpoint=0 prevents auto-hiding on narrow/split screens) ---
@@ -757,7 +989,7 @@ with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0")
         refresh_all_outputs()
 
     ui.number(
-        label="Retirement / Savings Contributions",
+        label="Roth Retirement / Savings Contributions",
         value=state.retirement_contribution_pct,
         min=0,
         max=100,
@@ -801,10 +1033,10 @@ with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2"):
     ui.button(icon="menu", on_click=left_drawer.toggle).props("flat round dense color=white")
     ui.label("Metro Housing Forecast & Affordability Dashboard").classes("text-lg font-bold mr-6")
     with ui.tabs().classes("text-white") as tabs:
-        viz_tab = ui.tab("Visualization")
+        viz_tab = ui.tab("Home/Rental Forecasts")
         compare_tab = ui.tab("Compare Metros")
-        affordability_tab = ui.tab("Affordability")
-        predictor_tab = ui.tab("Predictor Usage")
+        affordability_tab = ui.tab("Affordability Analysis")
+        predictor_tab = ui.tab("Model Analysis")
         report_tab = ui.tab("Written Report")
         citations_tab = ui.tab("Citations/Disclaimers")
 
@@ -821,9 +1053,7 @@ with ui.tab_panels(tabs, value=viz_tab).classes("w-full p-4"):
             ui.label("Placeholder for cross-metro forecast comparisons.").classes("text-slate-500")
 
     with ui.tab_panel(affordability_tab):
-        with ui.card().classes("w-full p-6"):
-            ui.label("Affordability").classes("text-lg font-semibold")
-            ui.label("Placeholder for housing affordability calculations.").classes("text-slate-500")
+        render_affordability_analysis()
 
     with ui.tab_panel(predictor_tab):
         with ui.column().classes("w-full gap-4"):
