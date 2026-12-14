@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import textwrap
 from nicegui import ui
 import pandas as pd
 import plotly.express as px
@@ -13,6 +14,11 @@ VARIABLE_OPTIONS: dict[str, str] = {
     "multifamily_rental_price": "Multi Family Rental",
 }
 
+PREDICTOR_USAGE_MODES: dict[str, str] = {
+    "all": "All Predictors",
+    "consolidated": "Consolidated Predictors",
+}
+
 DEFAULT_HISTORICAL_QUARTERS = 8  # 2 years (8 quarters) before the forecast
 
 
@@ -21,6 +27,7 @@ class AppState:
     region_id: int = 394312  # Default: Albuquerque, NM
     dependent_variable: str = "single_family_home_price"
     predictor_dependent_variable: str = "single_family_home_price"
+    predictor_usage_mode: str = "consolidated"
     historical_quarters: int = DEFAULT_HISTORICAL_QUARTERS
     retirement_contribution_pct: float = 15.0
     debt_repayment_amt: float = 1200.0
@@ -62,6 +69,22 @@ def format_history_readout(quarters: int, max_quarters: int) -> str:
         f"{quarters} quarters ({years:.2f} yrs)  |  "
         f"Max non-NA: {max_quarters} quarters ({max_years:.2f} yrs)"
     )
+
+
+def format_wrapped_plotly_title(
+    main_title: str,
+    subtitle: str | None = None,
+    max_line_chars: int = 72,
+) -> tuple[str, int]:
+    """Wrap Plotly title and optional subtitle onto explicit <br>-separated lines."""
+    lines = textwrap.wrap(main_title, width=max_line_chars) or [main_title]
+    if subtitle:
+        sub_lines = textwrap.wrap(subtitle, width=max_line_chars) or [subtitle]
+        lines.extend(
+            f"<span style='font-size: 13px; color: #475569;'>{line}</span>"
+            for line in sub_lines
+        )
+    return "<br>".join(lines), len(lines)
 
 
 def build_insufficient_data_figure(obs_count: int, city_label: str, var_label: str) -> go.Figure:
@@ -377,12 +400,28 @@ def build_model_type_counts_figure(dependent_variable: str) -> go.Figure:
     return fig
 
 
-def build_variable_usage_figure(dependent_variable: str) -> tuple[go.Figure, int]:
-    """Horizontal descending bar chart of total predictor appearances across best models."""
+def build_variable_usage_figure(
+    dependent_variable: str,
+    mode: str = "all",
+) -> tuple[go.Figure, int, list[tuple[str, list[str]]]]:
+    """Horizontal descending bar chart of predictor appearances (All vs. Consolidated Predictors)."""
     var_label = VARIABLE_OPTIONS.get(dependent_variable, dependent_variable)
-    df = repo.get_best_model_variable_usage(dependent_variable)
+    mode_label = PREDICTOR_USAGE_MODES.get(mode, "All Predictors")
+    is_consolidated = mode == "consolidated"
+
+    if is_consolidated:
+        df, multi_category_matches = repo.get_consolidated_best_model_variable_usage(
+            dependent_variable
+        )
+    else:
+        df = repo.get_best_model_variable_usage(dependent_variable)
+        multi_category_matches = []
 
     if df.empty:
+        empty_title, _ = format_wrapped_plotly_title(
+            f"Predictor Appearances in Best Models ({mode_label})",
+            var_label,
+        )
         fig = go.Figure()
         fig.add_annotation(
             text="No Predictor Usage Data Available",
@@ -394,17 +433,39 @@ def build_variable_usage_figure(dependent_variable: str) -> tuple[go.Figure, int
             font=dict(size=20, color="#64748b"),
         )
         fig.update_layout(
-            title=f"Predictor Appearances in Best Models — {var_label}",
+            title=dict(
+                text=empty_title,
+                xref="container",
+                x=0.02,
+                xanchor="left",
+                y=1.0,
+                yanchor="top",
+                pad=dict(t=24, b=12),
+            ),
             template="plotly_white",
             xaxis=dict(visible=False),
             yaxis=dict(visible=False),
+            margin=dict(l=40, r=40, t=120, b=40),
             height=360,
         )
-        return fig, 360
+        return fig, 360, multi_category_matches
 
     max_count = int(df["count"].max())
-    chart_height = max(560, len(df) * 26 + 180)
     custom_breakdown = list(zip(df["pc_count"], df["var_count"], df["xreg_count"]))
+    bar_color = "#1d4ed8" if is_consolidated else "#0f766e"
+    count_summary = (
+        f"{len(df)} Categories / Individual Predictors, {int(df['count'].sum())} Total Category Appearances"
+        if is_consolidated
+        else f"{len(df)} Unique Predictors, {int(df['count'].sum())} Total Appearances"
+    )
+
+    wrapped_title, title_line_count = format_wrapped_plotly_title(
+        main_title=f"Predictor Appearances in Best Models ({mode_label})",
+        subtitle=f"{var_label} — {count_summary}",
+        max_line_chars=72,
+    )
+    top_margin = 135 + title_line_count * 26
+    chart_height = max(560, len(df) * 26 + top_margin + 45)
 
     fig = go.Figure(
         go.Bar(
@@ -415,7 +476,7 @@ def build_variable_usage_figure(dependent_variable: str) -> tuple[go.Figure, int
             textposition="outside",
             cliponaxis=False,
             customdata=custom_breakdown,
-            marker=dict(color="#0f766e"),
+            marker=dict(color=bar_color),
             hovertemplate=(
                 "<b>%{y}</b><br>"
                 "Total Appearances: %{x}<br>"
@@ -428,33 +489,34 @@ def build_variable_usage_figure(dependent_variable: str) -> tuple[go.Figure, int
     )
     fig.update_layout(
         title=dict(
-            text=(
-                f"Predictor Appearances in Best Models — {var_label} "
-                f"({len(df)} Unique Predictors, {int(df['count'].sum())} Total Appearances)"
-            ),
-            y=0.985,
+            text=wrapped_title,
+            xref="container",
+            x=0.02,
+            xanchor="left",
+            y=1.0,
             yanchor="top",
+            pad=dict(t=24, b=16),
         ),
         template="plotly_white",
         xaxis=dict(
             title=dict(
-                text="Total Appearances in Best Models (PCs + Standalone VAR + XREG ARIMA)",
-                standoff=20,
+                text="Total Appearances in Best Models (PCs + VAR + XREG ARIMA)",
+                standoff=14,
             ),
             range=[0, max(1, max_count * 1.12)],
             tickformat=",d",
             side="top",
         ),
         yaxis=dict(
-            title="Predictor Variable",
+            title="Predictor Group / Variable" if is_consolidated else "Predictor Variable",
             autorange="reversed",
             automargin=True,
             tickfont=dict(size=11),
         ),
-        margin=dict(l=320, r=45, t=135, b=40),
+        margin=dict(l=320, r=45, t=top_margin, b=40),
         height=chart_height,
     )
-    return fig, chart_height
+    return fig, chart_height, multi_category_matches
 
 
 @ui.refreshable
@@ -620,10 +682,46 @@ def render_predictor_usage_body() -> None:
             ui.plotly(model_counts_fig).classes("w-full h-[380px]")
 
         with ui.card().classes("w-full p-4"):
-            var_usage_fig, chart_height = build_variable_usage_figure(
-                state.predictor_dependent_variable
+            with ui.row().classes("w-full items-center justify-between flex-wrap gap-4 mb-2"):
+                def on_mode_change(e) -> None:
+                    if e.value is not None:
+                        state.predictor_usage_mode = str(e.value)
+                        render_predictor_usage_body.refresh()
+
+                ui.select(
+                    options=PREDICTOR_USAGE_MODES,
+                    value=state.predictor_usage_mode,
+                    label="Predictor View Mode",
+                    on_change=on_mode_change,
+                ).classes("w-64 bg-white")
+
+                ui.label(
+                    "Switch between individual predictor variables and thematic category groupings."
+                ).classes("text-xs text-slate-500")
+
+            var_usage_fig, chart_height, multi_category_matches = build_variable_usage_figure(
+                state.predictor_dependent_variable,
+                state.predictor_usage_mode,
             )
             ui.plotly(var_usage_fig).classes("w-full").style(f"height: {chart_height}px;")
+
+            if state.predictor_usage_mode == "consolidated":
+                with ui.card().classes(
+                    "w-full bg-amber-50 border border-amber-200 shadow-none p-3 mt-2"
+                ):
+                    if multi_category_matches:
+                        ui.label(
+                            f"Multi-Category Consolidated Predictors ({len(multi_category_matches)} "
+                            "predictors matched multiple categories and are counted in each):"
+                        ).classes("text-xs font-semibold text-amber-900 mb-1")
+                        for predictor_name, categories in multi_category_matches:
+                            ui.label(
+                                f"• {predictor_name}  →  {', '.join(categories)}"
+                            ).classes("text-xs text-amber-800 ml-2")
+                    else:
+                        ui.label(
+                            "No predictors matched more than one consolidation category for this variable."
+                        ).classes("text-xs text-amber-900")
 
 
 def refresh_all_outputs() -> None:
