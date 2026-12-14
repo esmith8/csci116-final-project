@@ -75,7 +75,6 @@ def parse_predictor_string(raw_name: str, fred_lookup: dict[str, str]) -> tuple[
         cleaned = cleaned.replace("_pit_", " PIT ")
         cleaned = cleaned.replace("_cit_", " CIT ")
         cleaned = cleaned.replace("_gst_", " GST ")
-        cleaned = cleaned.replace("_gst_", " GST ")
         cleaned = cleaned.replace("UNITS_1_UNIT", "BPS New Privately Owned Housing Units Authorized (1 Unit)")
         cleaned = cleaned.replace("UNITS_5_UNITS", "BPS New Privately Owned Housing Units Authorized (5 Units)")
         cleaned = cleaned.replace(".", " ")
@@ -441,7 +440,7 @@ class HousingRepository:
         return result
 
     def get_best_model_variable_usage(self, dependent_variable: str) -> pd.DataFrame:
-        """Count total predictor appearances across PCs, VAR variables, and XREG ARIMA for winning models."""
+        """Count total predictor appearances across PCs, standalone VAR, and XREG ARIMA for winning models."""
         if dependent_variable not in ALLOWED_DEPENDENT_VARIABLES:
             raise ValueError(f"Unsupported dependent_variable: {dependent_variable}")
 
@@ -497,10 +496,16 @@ class HousingRepository:
                 & (xreg_df["raw_var"].astype(str).str.lower() != "drift")
             ].copy()
 
+        # Partition best models into mutually exclusive families so DFM is counted only in PC, never VAR
+        model_lower = best_df["model"].astype(str).str.lower()
+        best_pc = best_df[model_lower.str.contains("dfm|nnetar", regex=True)]
+        best_var = best_df[model_lower.str.contains("var", regex=False) & ~model_lower.str.contains("dfm", regex=False)]
+        best_xreg = best_df[model_lower.str.contains("regression", regex=False)]
+
         join_keys = ["region_id", "dependent_variable", "model"]
-        matched_pc = pd.merge(best_df, pc_df, on=join_keys, how="inner")
-        matched_var = pd.merge(best_df, var_df, on=join_keys, how="inner")
-        matched_xreg = pd.merge(best_df, xreg_df, on=join_keys, how="inner")
+        matched_pc = pd.merge(best_pc, pc_df, on=join_keys, how="inner")
+        matched_var = pd.merge(best_var, var_df, on=join_keys, how="inner")
+        matched_xreg = pd.merge(best_xreg, xreg_df, on=join_keys, how="inner")
 
         matched_pc["source"] = "PC"
         matched_var["source"] = "VAR"
