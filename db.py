@@ -298,7 +298,7 @@ class HousingRepository:
         }
 
     def get_latest_mortgage_rate(self) -> dict | None:
-        """Fetch the most recent MORTGAGE30US value and date from fred_data in housing_data.db."""
+        """Fetch the most recent MORTGAGE30US value and quarter label from fred_data in housing_data.db."""
         query = """
             SELECT date, value
             FROM fred_data
@@ -314,9 +314,11 @@ class HousingRepository:
         df["dt"] = pd.to_datetime(df["date"], errors="coerce")
         df = df.sort_values(["dt", "date"], ascending=[False, False]).reset_index(drop=True)
         latest = df.iloc[0]
+        dt = latest["dt"]
+        quarter_label = f"{dt.year} Q{dt.quarter}" if pd.notna(dt) else str(latest["date"])[:10]
         return {
             "rate_percent": float(latest["value"]),
-            "date": str(latest["date"])[:10],
+            "date": quarter_label,
         }
 
     def get_best_model_predictions(
