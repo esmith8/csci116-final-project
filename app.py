@@ -51,6 +51,8 @@ class AppState:
     debt_repayment_amt: float = 1200.0
     everything_else_pct: float = 25.0
     effective_tax_rate_pct: float = 30.0
+    condo_hoa_fee_amt: float = 500.0
+    single_family_hoa_fee_amt: float = 0.0
 
 
 repo = HousingRepository("config_template.toml")
@@ -110,8 +112,9 @@ def calculate_monthly_home_payment(
     home_price: float,
     annual_mortgage_rate_pct: float,
     annual_property_tax_pct: float,
+    monthly_hoa_fee: float = 0.0,
 ) -> float:
-    """Estimate monthly home payment: 30-yr 80% LTV P&I + monthly property tax + 1.5% annual maint/util."""
+    """Estimate monthly home payment: 30-yr 80% LTV P&I + property tax + 1.5% annual maint/util + HOA."""
     loan_amount = home_price * 0.80
     monthly_interest_rate = (annual_mortgage_rate_pct / 100.0) / 12.0
     num_payments = 30 * 12
@@ -124,7 +127,7 @@ def calculate_monthly_home_payment(
 
     monthly_property_tax = (home_price * (annual_property_tax_pct / 100.0)) / 12.0
     monthly_maintenance_utilities = (home_price * 0.015) / 12.0
-    return monthly_pi + monthly_property_tax + monthly_maintenance_utilities
+    return monthly_pi + monthly_property_tax + monthly_maintenance_utilities + monthly_hoa_fee
 
 
 def calculate_minimum_after_tax_income(
@@ -180,6 +183,13 @@ def compute_affordability_series(
     if is_home and (annual_mortgage_rate_pct is None or annual_property_tax_pct is None):
         return best_model, "Missing state property tax rate or MORTGAGE30US rate.", is_home, []
 
+    if dependent_variable == "condo_co_op_home_price":
+        monthly_hoa_fee = state.condo_hoa_fee_amt
+    elif dependent_variable == "single_family_home_price":
+        monthly_hoa_fee = state.single_family_hoa_fee_amt
+    else:
+        monthly_hoa_fee = 0.0
+
     records: list[dict] = []
     for _, row in best_preds.iterrows():
         q_label = str(row["quarter"])
@@ -190,6 +200,7 @@ def compute_affordability_series(
                 home_price=price,
                 annual_mortgage_rate_pct=float(annual_mortgage_rate_pct),
                 annual_property_tax_pct=float(annual_property_tax_pct),
+                monthly_hoa_fee=monthly_hoa_fee,
             )
             payment_str: str | None = f"${monthly_housing_cost:,.2f}"
         else:
@@ -832,8 +843,11 @@ def build_variable_usage_figure(
     return fig, chart_height, multi_category_matches
 
 
-def render_welcome_tab() -> None:
-    """Renders the Welcome tab with templated Motivation and Navigation sections."""
+def render_welcome_tab(
+    tabs_control: ui.tabs,
+    tab_targets: dict[str, ui.tab],
+) -> None:
+    """Renders the Welcome tab with templated Motivation, clickable User Guide + Navigation, and Source Code."""
     subsequent_tabs: list[tuple[str, str]] = [
         (
             "Home/Rental Forecasts",
@@ -856,14 +870,14 @@ def render_welcome_tab() -> None:
             "Template: Describe the written forecast summaries and analytical findings.",
         ),
         (
-            "Citations/Disclaimers",
+            "Citations",
             "Template: Describe the data sources, modeling assumptions, and analytical disclaimers.",
         ),
     ]
 
     with ui.column().classes("w-full gap-4"):
         with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-6"):
-            ui.label("Welcome to the Metro Housing Forecast & Affordability Dashboard").classes(
+            ui.label("Welcome to the U.S. Metro Housing Forecast & Affordability Dashboard").classes(
                 "text-2xl font-bold text-slate-900 mb-1"
             )
             ui.label(
@@ -878,17 +892,40 @@ def render_welcome_tab() -> None:
             ).classes("text-sm text-slate-600 leading-relaxed")
 
         with ui.card().classes("w-full p-6"):
-            ui.label("Navigation").classes("text-xl font-bold text-slate-800 mb-2")
+            ui.label("User Guide + Navigation").classes("text-xl font-bold text-slate-800 mb-2")
             ui.separator().classes("mb-3")
             ui.label(
-                "Template: Add an overview of the sidebar inputs and how to navigate the dashboard tabs below."
+                "Template: Add an overview of the sidebar inputs and click any tab heading below to jump directly to that section."
             ).classes("text-sm text-slate-600 mb-4")
 
             with ui.column().classes("w-full gap-4"):
                 for tab_title, placeholder_text in subsequent_tabs:
+                    target_tab = tab_targets[tab_title]
                     with ui.column().classes("w-full gap-1 pl-3 border-l-2 border-blue-600"):
-                        ui.label(tab_title).classes("text-base font-semibold text-slate-800")
+                        with ui.row().classes(
+                            "items-center gap-1 cursor-pointer group w-fit"
+                        ).on("click", lambda t=target_tab: tabs_control.set_value(t)):
+                            ui.label(tab_title).classes(
+                                "text-base font-semibold text-blue-700 "
+                                "group-hover:text-blue-900 group-hover:underline"
+                            )
+                            ui.icon("arrow_forward", size="16px").classes(
+                                "text-blue-700 group-hover:text-blue-900"
+                            )
                         ui.label(placeholder_text).classes("text-sm text-slate-600 leading-relaxed")
+
+        with ui.card().classes("w-full p-6"):
+            ui.label("Source Code").classes("text-xl font-bold text-slate-800 mb-2")
+            ui.separator().classes("mb-3")
+            with ui.row().classes("items-center gap-1 flex-wrap"):
+                ui.label("The source code repository for this dashboard is located here:").classes(
+                    "text-sm text-slate-600 leading-relaxed"
+                )
+                ui.link(
+                    "https://github.com/esmith8/csci116-final-project",
+                    "https://github.com/esmith8/csci116-final-project",
+                    new_tab=True,
+                ).classes("text-sm text-blue-700 hover:text-blue-900 underline break-all")
 
 
 @ui.refreshable
@@ -1067,7 +1104,9 @@ def render_affordability_analysis() -> None:
                 f"Roth Retirement / Savings: {state.retirement_contribution_pct:.1f}%  |  "
                 f"Everything Else: {state.everything_else_pct:.1f}%  |  "
                 f"Available Housing + Fixed-Cost Share: {remaining_income_pct:.1f}%  |  "
-                f"Effective Tax Rate: {state.effective_tax_rate_pct:.1f}%"
+                f"Effective Tax Rate: {state.effective_tax_rate_pct:.1f}%  |  "
+                f"Condo/Co-Op HOA: ${state.condo_hoa_fee_amt:,.2f}/mo  |  "
+                f"Single Family HOA: ${state.single_family_hoa_fee_amt:,.2f}/mo"
             ).classes("text-xs text-slate-600 mt-1")
 
             # Note on state-matched property tax city
@@ -1165,13 +1204,15 @@ def render_affordability_analysis() -> None:
             )
             ui.label(
                 "For home purchase series (Condo / Co-op and Single Family Homes), the Estimated Monthly Payment "
-                "combines three components derived from each quarter's forecasted home price (P): "
+                "combines four components derived from each quarter's forecasted home price (P): "
                 "(1) Monthly Principal & Interest on a 30-year (360-month) fixed-rate loan assuming a 20% down payment "
                 "(loan principal = 0.80 × P) using the latest Freddie Mac 30-Year Fixed Rate Mortgage Average "
                 "(MORTGAGE30US) divided by 12; "
                 "(2) Estimated Monthly Property Taxes, computed from the state-level 2025 effective property tax rate "
-                "(property_tax_rate_percent_2025 from state_mappings) applied to the forecasted home price and divided by 12; and "
-                "(3) Monthly Maintenance & Utilities, estimated at 1.5% of the forecasted home price annually (0.015 × P / 12). "
+                "(property_tax_rate_percent_2025 from state_mappings) applied to the forecasted home price and divided by 12; "
+                "(3) Monthly Maintenance & Utilities, estimated at 1.5% of the forecasted home price annually (0.015 × P / 12); and "
+                "(4) Monthly HOA Fees, using the user-specified Condo/Co-Op HOA fee for Condo / Co-op Home Prices and the "
+                "Single Family HOA fee for Single Family Home Prices. "
                 "For both home purchases and monthly rentals, Minimum After-Tax Income is calculated by adding user-specified "
                 "monthly Fixed Costs to the monthly housing payment (or forecasted monthly rent) and dividing by the remaining "
                 "after-tax budget share: 1 − (Retirement % + Everything Else %) / 100. "
@@ -1276,7 +1317,7 @@ with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0")
     ui.select(
         options=CITY_OPTIONS,
         value=state.region_id,
-        label="Metro Area (City, State)",
+        label="Primary Metro Area (City, State)",
         with_input=True,
         on_change=on_city_change,
     ).classes("w-full mb-4")
@@ -1332,6 +1373,9 @@ with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0")
         state.effective_tax_rate_pct = float(e.value or 0.0)
         refresh_all_outputs()
 
+    ui.separator().classes("my-2")
+    ui.label("Additional Monthly Parameters").classes("text-sm font-semibold text-slate-700 mt-2")
+
     ui.number(
         label="Effective Tax Rate",
         value=state.effective_tax_rate_pct,
@@ -1343,10 +1387,38 @@ with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0")
         on_change=on_effective_tax_change,
     ).classes("w-full")
 
+    def on_condo_hoa_change(e) -> None:
+        state.condo_hoa_fee_amt = float(e.value or 0.0)
+        refresh_all_outputs()
+
+    ui.number(
+        label="HOA Fees (Condo/Co-Op)",
+        value=state.condo_hoa_fee_amt,
+        min=0,
+        step=25,
+        prefix="$",
+        format="%.2f",
+        on_change=on_condo_hoa_change,
+    ).classes("w-full")
+
+    def on_sf_hoa_change(e) -> None:
+        state.single_family_hoa_fee_amt = float(e.value or 0.0)
+        refresh_all_outputs()
+
+    ui.number(
+        label="HOA Fees (Single Family)",
+        value=state.single_family_hoa_fee_amt,
+        min=0,
+        step=25,
+        prefix="$",
+        format="%.2f",
+        on_change=on_sf_hoa_change,
+    ).classes("w-full")
+
 # --- Header & Navigation Tabs ---
 with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2"):
     ui.button(icon="menu", on_click=left_drawer.toggle).props("flat round dense color=white")
-    ui.label("Metro Housing Forecast & Affordability Dashboard").classes("text-lg font-bold mr-6")
+    ui.label("U.S. Metro Housing Forecast & Affordability Dashboard").classes("text-lg font-bold mr-6")
     with ui.tabs().classes("text-white") as tabs:
         welcome_tab = ui.tab("Welcome")
         viz_tab = ui.tab("Home/Rental Forecasts")
@@ -1354,12 +1426,21 @@ with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2"):
         affordability_tab = ui.tab("Affordability Analysis")
         predictor_tab = ui.tab("Model Analysis")
         report_tab = ui.tab("Written Report")
-        citations_tab = ui.tab("Citations/Disclaimers")
+        citations_tab = ui.tab("Citations")
+
+NAVIGABLE_TABS: dict[str, ui.tab] = {
+    "Home/Rental Forecasts": viz_tab,
+    "Compare Metros": compare_tab,
+    "Affordability Analysis": affordability_tab,
+    "Model Analysis": predictor_tab,
+    "Written Report": report_tab,
+    "Citations": citations_tab,
+}
 
 # --- Main Tab Panels ---
 with ui.tab_panels(tabs, value=welcome_tab).classes("w-full p-4"):
     with ui.tab_panel(welcome_tab):
-        render_welcome_tab()
+        render_welcome_tab(tabs, NAVIGABLE_TABS)
 
     with ui.tab_panel(viz_tab):
         with ui.column().classes("w-full gap-4"):
