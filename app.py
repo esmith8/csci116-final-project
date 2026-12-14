@@ -698,7 +698,7 @@ def render_welcome_tab() -> None:
                 "text-2xl font-bold text-slate-900 mb-1"
             )
             ui.label(
-                "Template: Add a brief introductory overview of the dashboard here."
+                "Developed by Evan Smith as a final project deliverable for the Harvard Extension School course CSCI E-116 (Fall 2026)."
             ).classes("text-sm text-slate-600")
 
         with ui.card().classes("w-full p-6"):
