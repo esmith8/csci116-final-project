@@ -1834,7 +1834,49 @@ def render_compare_metros() -> None:
                 row_key="_row_id",
             ).props("flat bordered hide-bottom").classes("w-full")
 
-        # Annual & Quarterly Series Breakdown for the Selected Metros
+        # Historical & Forecast Trajectory Comparison Line Plot
+        history_metric_options: dict[str, str] = {
+            "price": f"Historical & Forecasted {var_label}",
+            "crime": "Total Crime per 100,000 (Annual)",
+            "rpp": "Regional Price Parities: All Items (Annual)",
+            "delay": "Annual Delay Hours / Auto Commuter (Annual)",
+            "unemployment": "Unemployment Rate Average (Quarterly)",
+        }
+        if state.compare_history_metric not in history_metric_options:
+            state.compare_history_metric = "price"
+
+        @ui.refreshable
+        def render_compare_history_plot() -> None:
+            hist_fig = build_compare_history_figure(
+                slot_region_ids=slot_region_ids,
+                dependent_variable=state.dependent_variable,
+                metric_key=state.compare_history_metric,
+            )
+            ui.plotly(hist_fig).classes("w-full h-[430px]")
+
+        with ui.card().classes("w-full p-4"):
+            with ui.row().classes(
+                "w-full items-center justify-between flex-wrap gap-4 mb-2"
+            ):
+                ui.label("Historical & Forecast Trajectory Comparison").classes(
+                    "text-base font-semibold text-slate-800"
+                )
+
+                def on_history_metric_change(e) -> None:
+                    if e.value is not None:
+                        state.compare_history_metric = str(e.value)
+                        render_compare_history_plot.refresh()
+
+                ui.select(
+                    options=history_metric_options,
+                    value=state.compare_history_metric,
+                    label="Comparison Metric",
+                    on_change=on_history_metric_change,
+                ).classes("w-96 bg-white")
+
+            render_compare_history_plot()
+
+        # Annual & Quarterly Series Breakdown Tables for the Selected Metros
         with ui.expansion(
             "Annual & Quarterly Historical Series for Selected Metros",
             icon="table_chart",
@@ -1844,25 +1886,6 @@ def render_compare_metros() -> None:
             ),
         ).classes("w-full bg-white border border-slate-200 rounded"):
             metros_data = COMPARE_DATASET.get("metros", {})
-
-            history_metric_options: dict[str, str] = {
-                "price": f"Historical & Forecasted {var_label}",
-                "crime": "Total Crime per 100,000 (Annual)",
-                "rpp": "Regional Price Parities: All Items (Annual)",
-                "delay": "Annual Delay Hours / Auto Commuter (Annual)",
-                "unemployment": "Unemployment Rate Average (Quarterly)",
-            }
-            if state.compare_history_metric not in history_metric_options:
-                state.compare_history_metric = "price"
-
-            @ui.refreshable
-            def render_compare_history_plot() -> None:
-                hist_fig = build_compare_history_figure(
-                    slot_region_ids=slot_region_ids,
-                    dependent_variable=state.dependent_variable,
-                    metric_key=state.compare_history_metric,
-                )
-                ui.plotly(hist_fig).classes("w-full h-[430px]")
 
             def _build_series_table(
                 series_key: str,
@@ -1894,70 +1917,6 @@ def render_compare_metros() -> None:
                         r[f"m_{i}"] = formatter(val) if val is not None else "N/A"
                     rows_out.append(r)
                 return cols, rows_out
-
-            with ui.column().classes("w-full gap-4 p-2"):
-                # Interactive Historical & Forecast Comparison Line Plot
-                with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
-                    with ui.row().classes(
-                        "w-full items-center justify-between flex-wrap gap-4 mb-2"
-                    ):
-                        ui.label("Historical & Forecast Trajectory Comparison").classes(
-                            "text-base font-semibold text-slate-800"
-                        )
-
-                        def on_history_metric_change(e) -> None:
-                            if e.value is not None:
-                                state.compare_history_metric = str(e.value)
-                                render_compare_history_plot.refresh()
-
-                        ui.select(
-                            options=history_metric_options,
-                            value=state.compare_history_metric,
-                            label="Comparison Metric",
-                            on_change=on_history_metric_change,
-                        ).classes("w-96 bg-white")
-
-                    render_compare_history_plot()
-
-                ui.label(
-                    "Total Crime per 100,000 (Annual — Complete 4-Quarter Years Only)"
-                ).classes("text-sm font-semibold text-slate-800")
-                c_cols, c_rows = _build_series_table(
-                    "crime_series", "Year", lambda v: f"{v:,.1f}"
-                )
-                ui.table(columns=c_cols, rows=c_rows, row_key="period").props(
-                    "flat bordered dense hide-bottom"
-                ).classes("w-full")
-
-                ui.label(
-                    "Regional Price Parities: All Items (Annual)"
-                ).classes("text-sm font-semibold text-slate-800")
-                r_cols, r_rows = _build_series_table(
-                    "rpp_series", "Year", lambda v: f"{v:.2f}"
-                )
-                ui.table(columns=r_cols, rows=r_rows, row_key="period").props(
-                    "flat bordered dense hide-bottom"
-                ).classes("w-full")
-
-                ui.label(
-                    "Annual Hours of Delay per Auto Commuter (Annual)"
-                ).classes("text-sm font-semibold text-slate-800")
-                d_cols, d_rows = _build_series_table(
-                    "delay_series", "Year", lambda v: f"{v:.1f} hrs"
-                )
-                ui.table(columns=d_cols, rows=d_rows, row_key="period").props(
-                    "flat bordered dense hide-bottom"
-                ).classes("w-full")
-
-                ui.label(
-                    "Unemployment Rate Average (Quarterly As-Is)"
-                ).classes("text-sm font-semibold text-slate-800")
-                u_cols, u_rows = _build_series_table(
-                    "unemp_series", "Quarter", lambda v: f"{v:.2f}%"
-                )
-                ui.table(columns=u_cols, rows=u_rows, row_key="period").props(
-                    "flat bordered dense hide-bottom"
-                ).classes("w-full")
 
             with ui.column().classes("w-full gap-4 p-2"):
                 ui.label(
