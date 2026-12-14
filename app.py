@@ -170,7 +170,7 @@ def build_affordability_table_data(
 
     forecast_row: dict = {"_row_id": "forecast_price", "metric": "Forecasted Price"}
     payment_row: dict = {"_row_id": "monthly_payment", "metric": "Estimated Monthly Payment"}
-    income_row: dict = {"_row_id": "min_income", "metric": "Minimum After-Tax Income"}
+    income_row: dict = {"_row_id": "min_income", "metric": "Minimum Monthly After-Tax Income"}
 
     for idx, price in enumerate(prices):
         col_key = f"q_{idx}"
@@ -984,6 +984,20 @@ with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0")
     ui.separator().classes("my-2")
     ui.label("Monthly Budget Parameters").classes("text-sm font-semibold text-slate-700 mt-2")
 
+    def on_debt_change(e) -> None:
+        state.debt_repayment_amt = float(e.value or 0.0)
+        refresh_all_outputs()
+
+    ui.number(
+        label="Fixed Costs (e.g. Debt, Insurance, Subscriptions)",
+        value=state.debt_repayment_amt,
+        min=0,
+        step=50,
+        prefix="$",
+        format="%.2f",
+        on_change=on_debt_change,
+    ).classes("w-full")
+
     def on_retirement_change(e) -> None:
         state.retirement_contribution_pct = float(e.value or 0.0)
         refresh_all_outputs()
@@ -997,20 +1011,6 @@ with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0")
         suffix="%",
         format="%.1f",
         on_change=on_retirement_change,
-    ).classes("w-full")
-
-    def on_debt_change(e) -> None:
-        state.debt_repayment_amt = float(e.value or 0.0)
-        refresh_all_outputs()
-
-    ui.number(
-        label="Fixed Costs (e.g. Debt)",
-        value=state.debt_repayment_amt,
-        min=0,
-        step=50,
-        prefix="$",
-        format="%.2f",
-        on_change=on_debt_change,
     ).classes("w-full")
 
     def on_other_change(e) -> None:
