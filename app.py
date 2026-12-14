@@ -55,6 +55,8 @@ class AppState:
         default_factory=lambda: list(DEFAULT_COMPARE_REGION_IDS)
     )
     selected_forecast_quarter: str = ""
+    compare_history_metric: str = "price"
+    compare_history_expanded: bool = False
     predictor_usage_mode: str = "consolidated"
     affordability_income_type: str = "pre_tax"
     historical_quarters: int = DEFAULT_HISTORICAL_QUARTERS
@@ -340,6 +342,400 @@ def build_metro_spider_figure(
     }
     return fig, summary
 
+def build_compare_history_figure(
+    slot_region_ids: list[int],
+    dependent_variable: str,
+    metric_key: str,
+) -> go.Figure:
+    """Build a multi-metro historical (and forecasted for price) line chart."""
+    var_label = VARIABLE_OPTIONS.get(dependent_variable, dependent_variable)
+    is_rental = "rental" in dependent_variable
+
+    metric_configs: dict[str, dict] = {
+        "price": {
+            "title": f"Historical & Forecasted {var_label} — Selected Metros",
+            "x_title": "Quarter",
+            "y_title": "Monthly Rent ($)" if is_rental else "Home Price ($)",
+            "tickprefix": "$",
+            "ticksuffix": "",
+            "tickformat": ",.0f",
+            "val_fmt": lambda v: f"${v:,.2f}{'/mo' if is_rental else ''}",
+        },
+        "crime": {
+            "series_key": "crime_series",
+            "title": "Total Crime per 100,000 (Annual) — Selected Metros",
+            "x_title": "Year",
+            "y_title": "Total Crime per 100,000",
+            "tickprefix": "",
+            "ticksuffix": "",
+            "tickformat": ",.0f",
+            "val_fmt": lambda v: f"{v:,.1f} / 100k",
+        },
+        "rpp": {
+            "series_key": "rpp_series",
+            "title": "Regional Price Parities: All Items (Annual Q1) — Selected Metros",
+            "x_title": "Year (Q1)",
+            "y_title": "Regional Price Parity (U.S. = 100)",
+            "tickprefix": "",
+            "ticksuffix": "",
+            "tickformat": ".1f",
+            "val_fmt": lambda v: f"{v:.2f}",
+        },
+        "delay": {
+            "series_key": "delay_series",
+            "title": "Annual Hours of Delay per Auto Commuter (Annual Q1) — Selected Metros",
+            "x_title": "Year (Q1)",
+            "y_title": "Annual Delay Hours / Auto Commuter",
+            "tickprefix": "",
+            "ticksuffix": " hrs",
+            "tickformat": ",.0f",
+            "val_fmt": lambda v: f"{v:.1f} hrs",
+        },
+        "unemployment": {
+            "series_key": "unemp_series",
+            "title": "Unemployment Rate Average (Quarterly) — Selected Metros",
+            "x_title": "Quarter",
+            "y_title": "Unemployment Rate (%)",
+            "tickprefix": "",
+            "ticksuffix": "%",
+            "tickformat": ".1f",
+            "val_fmt": lambda v: f"{v:.2f}%",
+        },
+    }
+
+    cfg = metric_configs.get(metric_key, metric_configs["price"])
+    fig = go.Figure()
+    all_y_vals: list[float] = []
+
+    if metric_key == "price":
+        metro_traces: list[dict] = []
+        all_quarters_set: set[str] = set()
+        forecast_quarters_set: set[str] = set()
+
+        for idx, rid in enumerate(slot_region_ids):
+            line_color, _ = SPIDER_PALETTE[idx % len(SPIDER_PALETTE)]
+            city_base_label = CITY_OPTIONS.get(rid, f"Region {rid}")
+            display_title = (
+                f"{city_base_label} (Primary)" if idx == 0 else city_base_label
+            )
+
+            max_q = repo.get_available_historical_count(rid, dependent_variable)
+            hist_df = (
+                repo.get_historical_observations(rid, dependent_variable, limit=max_q)
+                if max_q > 0
+                else pd.DataFrame(columns=["dt", "quarter", "value"])
+            )
+            best_model, best_preds = repo.get_best_model_predictions(
+                rid, dependent_variable
+            )
+
+            hist_points: list[tuple[str, float]] = []
+            if not hist_df.empty:
+                hist_sorted = (
+                    hist_df.sort_values("dt")
+                    if "dt" in hist_df.columns
+                    else hist_df.sort_values("quarter")
+                )
+                for _, row in hist_sorted.iterrows():
+                    if pd.notna(row["value"]):
+                        q_str = str(row["quarter"])
+                        val = float(row["value"])
+                        hist_points.append((q_str, val))
+                        all_quarters_set.add(q_str)
+                        all_y_vals.append(val)
+
+            pred_points: list[tuple[str, float]] = []
+            if best_preds is not None and not best_preds.empty:
+                preds_sorted = (
+                    best_preds.sort_values("dt")
+                    if "dt" in best_preds.columns
+                    else best_preds.sort_values("quarter")
+                )
+                for _, row in preds_sorted.iterrows():
+                    if pd.notna(row["predicted_value"]):
+                        q_str = str(row["quarter"])
+                        val = float(row["predicted_value"])
+                        pred_points.append((q_str, val))
+                        all_quarters_set.add(q_str)
+                        forecast_quarters_set.add(q_str)
+                        all_y_vals.append(val)
+
+            metro_traces.append(
+                {
+                    "idx": idx,
+                    "title": display_title,
+                    "color": line_color,
+                    "best_model": best_model or "Best Model",
+                    "hist_points": hist_points,
+                    "pred_points": pred_points,
+                }
+            )
+
+        if not all_y_vals:
+            empty_fig = go.Figure()
+            empty_fig.add_annotation(
+                text="No Historical or Forecast Price Data Available for Selected Metros",
+                xref="paper",
+                yref="paper",
+                x=0.5,
+                y=0.5,
+                showarrow=False,
+                font=dict(size=16, color="#64748b"),
+            )
+            empty_fig.update_layout(
+                title=cfg["title"],
+                template="plotly_white",
+                xaxis=dict(visible=False),
+                yaxis=dict(visible=False),
+                margin=dict(l=55, r=25, t=55, b=45),
+            )
+            return empty_fig
+
+        ordered_quarters = sorted(all_quarters_set)
+
+        for item in metro_traces:
+            idx = item["idx"]
+            title = item["title"]
+            color = item["color"]
+            best_model = item["best_model"]
+            hist_points = item["hist_points"]
+            pred_points = item["pred_points"]
+            group_id = f"metro_{idx}"
+
+            if hist_points:
+                hx = [p[0] for p in hist_points]
+                hy = [p[1] for p in hist_points]
+                h_hover = [
+                    (
+                        f"<b>{title}</b><br>"
+                        f"Quarter: {q} (Historical Actual)<br>"
+                        f"{var_label}: {cfg['val_fmt'](v)}"
+                    )
+                    for q, v in hist_points
+                ]
+                fig.add_trace(
+                    go.Scatter(
+                        x=hx,
+                        y=hy,
+                        mode="lines+markers",
+                        name=title,
+                        legendgroup=group_id,
+                        line=dict(color=color, width=2.8, dash="solid"),
+                        marker=dict(size=6, color=color, symbol="circle"),
+                        hovertext=h_hover,
+                        hovertemplate="%{hovertext}<extra></extra>",
+                    )
+                )
+
+            if pred_points:
+                # Bridge from last historical point so solid and dashed segments connect smoothly
+                if hist_points:
+                    bridge_q, bridge_v = hist_points[-1]
+                    fx = [bridge_q] + [p[0] for p in pred_points]
+                    fy = [bridge_v] + [p[1] for p in pred_points]
+                    f_hover = [
+                        (
+                            f"<b>{title}</b><br>"
+                            f"Quarter: {bridge_q} (Historical Actual)<br>"
+                            f"{var_label}: {cfg['val_fmt'](bridge_v)}"
+                        )
+                    ] + [
+                        (
+                            f"<b>{title}</b><br>"
+                            f"Quarter: {q} (Forecast — {best_model})<br>"
+                            f"{var_label}: {cfg['val_fmt'](v)}"
+                        )
+                        for q, v in pred_points
+                    ]
+                else:
+                    fx = [p[0] for p in pred_points]
+                    fy = [p[1] for p in pred_points]
+                    f_hover = [
+                        (
+                            f"<b>{title}</b><br>"
+                            f"Quarter: {q} (Forecast — {best_model})<br>"
+                            f"{var_label}: {cfg['val_fmt'](v)}"
+                        )
+                        for q, v in pred_points
+                    ]
+
+                fig.add_trace(
+                    go.Scatter(
+                        x=fx,
+                        y=fy,
+                        mode="lines+markers",
+                        name=f"{title} (Forecast)",
+                        legendgroup=group_id,
+                        showlegend=not bool(hist_points),
+                        line=dict(color=color, width=2.8, dash="dash"),
+                        marker=dict(
+                            size=8,
+                            color=color,
+                            symbol="diamond",
+                            line=dict(width=1, color="white"),
+                        ),
+                        hovertext=f_hover,
+                        hovertemplate="%{hovertext}<extra></extra>",
+                    )
+                )
+
+        if forecast_quarters_set:
+            first_fc_q = min(forecast_quarters_set)
+            if first_fc_q in ordered_quarters:
+                fc_idx = ordered_quarters.index(first_fc_q)
+                if fc_idx > 0:
+                    fig.add_vline(
+                        x=fc_idx - 0.5,
+                        line_width=1.5,
+                        line_dash="dot",
+                        line_color="#64748b",
+                        annotation_text="Forecast Start",
+                        annotation_position="top right",
+                        annotation_font=dict(size=11, color="#475569"),
+                    )
+
+        max_y = max(all_y_vals)
+        fig.update_layout(
+            title=cfg["title"],
+            template="plotly_white",
+            xaxis=dict(
+                title=cfg["x_title"],
+                type="category",
+                categoryorder="array",
+                categoryarray=ordered_quarters,
+            ),
+            yaxis=dict(
+                title=cfg["y_title"],
+                rangemode="tozero",
+                range=[0, max_y * 1.08 if max_y > 0 else 1],
+                tickprefix=cfg["tickprefix"],
+                ticksuffix=cfg["ticksuffix"],
+                tickformat=cfg["tickformat"],
+            ),
+            hovermode="closest",
+            legend_title_text="Metro Area (Solid: Actual, Dashed: Forecast)",
+            margin=dict(l=65, r=25, t=55, b=45),
+        )
+        return fig
+
+    # Historical factor series from COMPARE_DATASET
+    metros_data = COMPARE_DATASET.get("metros", {})
+    series_key = cfg["series_key"]
+    all_periods_set: set = set()
+    per_metro_entries: list[tuple[int, str, str, list[tuple]]] = []
+
+    for idx, rid in enumerate(slot_region_ids):
+        line_color, _ = SPIDER_PALETTE[idx % len(SPIDER_PALETTE)]
+        city_base_label = CITY_OPTIONS.get(rid, f"Region {rid}")
+        display_title = (
+            f"{city_base_label} (Primary)" if idx == 0 else city_base_label
+        )
+        raw_entries = metros_data.get(rid, {}).get(series_key, [])
+        clean_entries = sorted(
+            [(p, float(v)) for p, v in raw_entries if v is not None],
+            key=lambda item: item[0],
+        )
+        for p, v in clean_entries:
+            all_periods_set.add(p)
+            all_y_vals.append(v)
+        per_metro_entries.append((idx, display_title, line_color, clean_entries))
+
+    if not all_y_vals:
+        empty_fig = go.Figure()
+        empty_fig.add_annotation(
+            text="No Historical Data Available for Selected Metros",
+            xref="paper",
+            yref="paper",
+            x=0.5,
+            y=0.5,
+            showarrow=False,
+            font=dict(size=16, color="#64748b"),
+        )
+        empty_fig.update_layout(
+            title=cfg["title"],
+            template="plotly_white",
+            xaxis=dict(visible=False),
+            yaxis=dict(visible=False),
+            margin=dict(l=55, r=25, t=55, b=45),
+        )
+        return empty_fig
+
+    ordered_periods = [str(p) for p in sorted(all_periods_set)]
+
+    for _, title, color, entries in per_metro_entries:
+        if not entries:
+            continue
+        x_vals = [str(p) for p, _ in entries]
+        y_vals = [v for _, v in entries]
+        hover_texts = [
+            (
+                f"<b>{title}</b><br>"
+                f"{cfg['x_title']}: {p}<br>"
+                f"Value: {cfg['val_fmt'](v)}"
+            )
+            for p, v in entries
+        ]
+        fig.add_trace(
+            go.Scatter(
+                x=x_vals,
+                y=y_vals,
+                mode="lines+markers",
+                name=title,
+                line=dict(color=color, width=2.8),
+                marker=dict(size=7, color=color, line=dict(width=1, color="white")),
+                hovertext=hover_texts,
+                hovertemplate="%{hovertext}<extra></extra>",
+            )
+        )
+
+    if metric_key == "rpp":
+        included_vals = all_y_vals + [100.0]
+        data_min = min(included_vals)
+        data_max = max(included_vals)
+        span = data_max - data_min
+        buffer = max(span * 0.15, 1.0) if span > 0 else 2.0
+        y_axis_cfg = dict(
+            title=cfg["y_title"],
+            range=[data_min - buffer, data_max + buffer],
+            tickprefix=cfg["tickprefix"],
+            ticksuffix=cfg["ticksuffix"],
+            tickformat=cfg["tickformat"],
+        )
+        fig.add_hline(
+            y=100.0,
+            line_width=1.8,
+            line_dash="dash",
+            line_color="#475569",
+            annotation_text="U.S. Average",
+            annotation_position="top left",
+            annotation_font=dict(size=11, color="#334155"),
+        )
+    else:
+        max_y = max(all_y_vals)
+        y_axis_cfg = dict(
+            title=cfg["y_title"],
+            rangemode="tozero",
+            range=[0, max_y * 1.08 if max_y > 0 else 1],
+            tickprefix=cfg["tickprefix"],
+            ticksuffix=cfg["ticksuffix"],
+            tickformat=cfg["tickformat"],
+        )
+
+    fig.update_layout(
+        title=cfg["title"],
+        template="plotly_white",
+        xaxis=dict(
+            title=cfg["x_title"],
+            type="category",
+            categoryorder="array",
+            categoryarray=ordered_periods,
+        ),
+        yaxis=y_axis_cfg,
+        hovermode="closest",
+        legend_title_text="Metro Area",
+        margin=dict(l=65, r=25, t=55, b=45),
+    )
+    return fig
 
 def calculate_monthly_home_payment(
     home_price: float,
@@ -1442,8 +1838,31 @@ def render_compare_metros() -> None:
         with ui.expansion(
             "Annual & Quarterly Historical Series for Selected Metros",
             icon="table_chart",
+            value=state.compare_history_expanded,
+            on_value_change=lambda e: setattr(
+                state, "compare_history_expanded", bool(e.value)
+            ),
         ).classes("w-full bg-white border border-slate-200 rounded"):
             metros_data = COMPARE_DATASET.get("metros", {})
+
+            history_metric_options: dict[str, str] = {
+                "price": f"Historical & Forecasted {var_label}",
+                "crime": "Total Crime per 100,000 (Annual)",
+                "rpp": "Regional Price Parities: All Items (Annual)",
+                "delay": "Annual Delay Hours / Auto Commuter (Annual)",
+                "unemployment": "Unemployment Rate Average (Quarterly)",
+            }
+            if state.compare_history_metric not in history_metric_options:
+                state.compare_history_metric = "price"
+
+            @ui.refreshable
+            def render_compare_history_plot() -> None:
+                hist_fig = build_compare_history_figure(
+                    slot_region_ids=slot_region_ids,
+                    dependent_variable=state.dependent_variable,
+                    metric_key=state.compare_history_metric,
+                )
+                ui.plotly(hist_fig).classes("w-full h-[430px]")
 
             def _build_series_table(
                 series_key: str,
@@ -1477,6 +1896,29 @@ def render_compare_metros() -> None:
                 return cols, rows_out
 
             with ui.column().classes("w-full gap-4 p-2"):
+                # Interactive Historical & Forecast Comparison Line Plot
+                with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
+                    with ui.row().classes(
+                        "w-full items-center justify-between flex-wrap gap-4 mb-2"
+                    ):
+                        ui.label("Historical & Forecast Trajectory Comparison").classes(
+                            "text-base font-semibold text-slate-800"
+                        )
+
+                        def on_history_metric_change(e) -> None:
+                            if e.value is not None:
+                                state.compare_history_metric = str(e.value)
+                                render_compare_history_plot.refresh()
+
+                        ui.select(
+                            options=history_metric_options,
+                            value=state.compare_history_metric,
+                            label="Comparison Metric",
+                            on_change=on_history_metric_change,
+                        ).classes("w-96 bg-white")
+
+                    render_compare_history_plot()
+
                 ui.label(
                     "Total Crime per 100,000 (Annual — Complete 4-Quarter Years Only)"
                 ).classes("text-sm font-semibold text-slate-800")
@@ -1488,20 +1930,61 @@ def render_compare_metros() -> None:
                 ).classes("w-full")
 
                 ui.label(
-                    "Regional Price Parities: All Items (Annual — Q1 Values Only)"
+                    "Regional Price Parities: All Items (Annual)"
                 ).classes("text-sm font-semibold text-slate-800")
                 r_cols, r_rows = _build_series_table(
-                    "rpp_series", "Year (Q1)", lambda v: f"{v:.2f}"
+                    "rpp_series", "Year", lambda v: f"{v:.2f}"
                 )
                 ui.table(columns=r_cols, rows=r_rows, row_key="period").props(
                     "flat bordered dense hide-bottom"
                 ).classes("w-full")
 
                 ui.label(
-                    "Annual Hours of Delay per Auto Commuter (Annual — Q1 Values Only)"
+                    "Annual Hours of Delay per Auto Commuter (Annual)"
                 ).classes("text-sm font-semibold text-slate-800")
                 d_cols, d_rows = _build_series_table(
-                    "delay_series", "Year (Q1)", lambda v: f"{v:.1f} hrs"
+                    "delay_series", "Year", lambda v: f"{v:.1f} hrs"
+                )
+                ui.table(columns=d_cols, rows=d_rows, row_key="period").props(
+                    "flat bordered dense hide-bottom"
+                ).classes("w-full")
+
+                ui.label(
+                    "Unemployment Rate Average (Quarterly As-Is)"
+                ).classes("text-sm font-semibold text-slate-800")
+                u_cols, u_rows = _build_series_table(
+                    "unemp_series", "Quarter", lambda v: f"{v:.2f}%"
+                )
+                ui.table(columns=u_cols, rows=u_rows, row_key="period").props(
+                    "flat bordered dense hide-bottom"
+                ).classes("w-full")
+
+            with ui.column().classes("w-full gap-4 p-2"):
+                ui.label(
+                    "Total Crime per 100,000 (Annual — Complete 4-Quarter Years Only)"
+                ).classes("text-sm font-semibold text-slate-800")
+                c_cols, c_rows = _build_series_table(
+                    "crime_series", "Year", lambda v: f"{v:,.1f}"
+                )
+                ui.table(columns=c_cols, rows=c_rows, row_key="period").props(
+                    "flat bordered dense hide-bottom"
+                ).classes("w-full")
+
+                ui.label(
+                    "Regional Price Parities: All Items (Annual)"
+                ).classes("text-sm font-semibold text-slate-800")
+                r_cols, r_rows = _build_series_table(
+                    "rpp_series", "Year", lambda v: f"{v:.2f}"
+                )
+                ui.table(columns=r_cols, rows=r_rows, row_key="period").props(
+                    "flat bordered dense hide-bottom"
+                ).classes("w-full")
+
+                ui.label(
+                    "Annual Hours of Delay per Auto Commuter (Annual)"
+                ).classes("text-sm font-semibold text-slate-800")
+                d_cols, d_rows = _build_series_table(
+                    "delay_series", "Year", lambda v: f"{v:.1f} hrs"
                 )
                 ui.table(columns=d_cols, rows=d_rows, row_key="period").props(
                     "flat bordered dense hide-bottom"
