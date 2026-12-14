@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import textwrap
 from nicegui import ui
 import pandas as pd
@@ -36,6 +36,14 @@ PREDICTOR_USAGE_MODES: dict[str, str] = {
     "consolidated": "Consolidated Predictors",
 }
 
+SPIDER_PALETTE: list[tuple[str, str]] = [
+    ("#1d4ed8", "rgba(29, 78, 216, 0.22)"),   # Primary Metro
+    ("#0f766e", "rgba(15, 118, 110, 0.22)"),  # Comparison Metro 1
+    ("#d97706", "rgba(217, 119, 6, 0.22)"),   # Comparison Metro 2
+    ("#7c3aed", "rgba(124, 58, 237, 0.22)"),  # Comparison Metro 3
+]
+
+DEFAULT_COMPARE_REGION_IDS: list[int] = [394404, 394514, 753899]
 DEFAULT_HISTORICAL_QUARTERS = 8  # 2 years (8 quarters) before the forecast
 
 
@@ -43,7 +51,10 @@ DEFAULT_HISTORICAL_QUARTERS = 8  # 2 years (8 quarters) before the forecast
 class AppState:
     region_id: int = 394312  # Default: Albuquerque, NM
     dependent_variable: str = "single_family_home_price"
-    predictor_dependent_variable: str = "single_family_home_price"
+    compare_region_ids: list[int] = field(
+        default_factory=lambda: list(DEFAULT_COMPARE_REGION_IDS)
+    )
+    selected_forecast_quarter: str = ""
     predictor_usage_mode: str = "consolidated"
     affordability_income_type: str = "pre_tax"
     historical_quarters: int = DEFAULT_HISTORICAL_QUARTERS
@@ -65,12 +76,23 @@ METRO_LOOKUP: dict[int, dict] = (
     metros_df.set_index("region_id").to_dict(orient="index")
 )
 
+FORECAST_QUARTERS: list[str] = repo.get_forecast_quarters()[:4]
+COMPARE_DATASET: dict = repo.get_metro_comparison_dataset()
+
 albuquerque_match = metros_df.loc[
     (metros_df["city"] == "Albuquerque") & (metros_df["state"] == "NM"),
     "region_id",
 ]
 default_region_id = int(albuquerque_match.iloc[0]) if not albuquerque_match.empty else 394312
-state = AppState(region_id=default_region_id)
+valid_compare_defaults = [
+    rid if rid in CITY_OPTIONS else default_region_id
+    for rid in DEFAULT_COMPARE_REGION_IDS
+]
+state = AppState(
+    region_id=default_region_id,
+    compare_region_ids=valid_compare_defaults,
+    selected_forecast_quarter=FORECAST_QUARTERS[0] if FORECAST_QUARTERS else "",
+)
 
 
 def clamp_historical_quarters() -> int:
@@ -106,6 +128,205 @@ def format_wrapped_plotly_title(
             for line in sub_lines
         )
     return "<br>".join(lines), len(lines)
+
+
+def normalize_to_all_metro_range(
+    value: float | None,
+    min_val: float | None,
+    max_val: float | None,
+) -> float:
+    """Scale value into [0.0, 100.0] using global min/max across all metros."""
+    if value is None or min_val is None or max_val is None:
+        return 0.0
+    if max_val <= min_val:
+        return 50.0
+    scaled = ((value - min_val) / (max_val - min_val)) * 100.0
+    return max(0.0, min(100.0, scaled))
+
+
+def build_metro_spider_figure(
+    region_id: int,
+    dependent_variable: str,
+    forecast_quarter: str,
+    line_color: str,
+    fill_color: str,
+) -> tuple[go.Figure, dict]:
+    """Build a 5-spoke spider plot with Forecasted Price at 12 o'clock and global min-max range."""
+    var_label = VARIABLE_OPTIONS.get(dependent_variable, dependent_variable)
+    forecasts = COMPARE_DATASET.get("forecasts", {})
+    forecast_ranges = COMPARE_DATASET.get("forecast_ranges", {})
+    static_ranges = COMPARE_DATASET.get("static_ranges", {})
+    metro_entry = COMPARE_DATASET.get("metros", {}).get(region_id, {})
+
+    price_val = forecasts.get((region_id, dependent_variable, forecast_quarter))
+    price_min, price_max = forecast_ranges.get(
+        (dependent_variable, forecast_quarter), (None, None)
+    )
+
+    crime_latest = metro_entry.get("crime_latest")
+    crime_year = crime_latest[0] if crime_latest else None
+    crime_val = crime_latest[1] if crime_latest else None
+    crime_min, crime_max = static_ranges.get("crime_per_100k", (None, None))
+
+    rpp_latest = metro_entry.get("rpp_latest")
+    rpp_year = rpp_latest[0] if rpp_latest else None
+    rpp_val = rpp_latest[1] if rpp_latest else None
+    rpp_min, rpp_max = static_ranges.get("rpp_all_items", (None, None))
+
+    delay_latest = metro_entry.get("delay_latest")
+    delay_year = delay_latest[0] if delay_latest else None
+    delay_val = delay_latest[1] if delay_latest else None
+    delay_min, delay_max = static_ranges.get("delay_hours", (None, None))
+
+    unemp_latest = metro_entry.get("unemp_latest")
+    unemp_quarter = unemp_latest[0] if unemp_latest else None
+    unemp_val = unemp_latest[1] if unemp_latest else None
+    unemp_min, unemp_max = static_ranges.get("unemployment_pct", (None, None))
+
+    price_r = normalize_to_all_metro_range(price_val, price_min, price_max)
+    crime_r = normalize_to_all_metro_range(crime_val, crime_min, crime_max)
+    rpp_r = normalize_to_all_metro_range(rpp_val, rpp_min, rpp_max)
+    delay_r = normalize_to_all_metro_range(delay_val, delay_min, delay_max)
+    unemp_r = normalize_to_all_metro_range(unemp_val, unemp_min, unemp_max)
+
+    is_rental = "rental" in dependent_variable
+    price_fmt = (
+        f"${price_val:,.2f}{'/mo' if is_rental else ''}"
+        if price_val is not None
+        else "N/A (Insufficient Data)"
+    )
+    price_range_fmt = (
+        f"${price_min:,.0f} – ${price_max:,.0f}"
+        if price_min is not None and price_max is not None
+        else "N/A"
+    )
+
+    crime_fmt = f"{crime_val:,.1f} / 100k" if crime_val is not None else "N/A"
+    crime_range_fmt = (
+        f"{crime_min:,.1f} – {crime_max:,.1f}"
+        if crime_min is not None and crime_max is not None
+        else "N/A"
+    )
+
+    rpp_fmt = f"{rpp_val:.2f}" if rpp_val is not None else "N/A"
+    rpp_range_fmt = (
+        f"{rpp_min:.2f} – {rpp_max:.2f}"
+        if rpp_min is not None and rpp_max is not None
+        else "N/A"
+    )
+
+    delay_fmt = f"{delay_val:.1f} hrs" if delay_val is not None else "N/A"
+    delay_range_fmt = (
+        f"{delay_min:.1f} – {delay_max:.1f} hrs"
+        if delay_min is not None and delay_max is not None
+        else "N/A"
+    )
+
+    unemp_fmt = f"{unemp_val:.2f}%" if unemp_val is not None else "N/A"
+    unemp_range_fmt = (
+        f"{unemp_min:.2f}% – {unemp_max:.2f}%"
+        if unemp_min is not None and unemp_max is not None
+        else "N/A"
+    )
+
+    spoke_labels = [
+        "Forecasted<br>Price",
+        "Total Crime<br>per 100k",
+        "Regional Price<br>Parity (All Items)",
+        "Annual Delay<br>Hrs / Commuter",
+        "Unemployment<br>Rate (%)",
+    ]
+    r_values = [price_r, crime_r, rpp_r, delay_r, unemp_r]
+    hover_texts = [
+        (
+            f"<b>Forecasted {var_label} ({forecast_quarter or 'N/A'})</b><br>"
+            f"Value: {price_fmt}<br>"
+            f"All-Metro Position: {price_r:.1f}%<br>"
+            f"All-Metro Range: {price_range_fmt}"
+        ),
+        (
+            f"<b>Total Crime per 100,000 ({crime_year or 'N/A'})</b><br>"
+            f"Value: {crime_fmt}<br>"
+            f"All-Metro Position: {crime_r:.1f}%<br>"
+            f"All-Metro Range: {crime_range_fmt}"
+        ),
+        (
+            f"<b>Regional Price Parities: All Items ({rpp_year or 'N/A'} Q1)</b><br>"
+            f"Value: {rpp_fmt}<br>"
+            f"All-Metro Position: {rpp_r:.1f}%<br>"
+            f"All-Metro Range: {rpp_range_fmt}"
+        ),
+        (
+            f"<b>Annual Delay Hours / Auto Commuter ({delay_year or 'N/A'} Q1)</b><br>"
+            f"Value: {delay_fmt}<br>"
+            f"All-Metro Position: {delay_r:.1f}%<br>"
+            f"All-Metro Range: {delay_range_fmt}"
+        ),
+        (
+            f"<b>Unemployment Rate Average ({unemp_quarter or 'N/A'})</b><br>"
+            f"Value: {unemp_fmt}<br>"
+            f"All-Metro Position: {unemp_r:.1f}%<br>"
+            f"All-Metro Range: {unemp_range_fmt}"
+        ),
+    ]
+
+    theta_closed = spoke_labels + [spoke_labels[0]]
+    r_closed = r_values + [r_values[0]]
+    hover_closed = hover_texts + [hover_texts[0]]
+
+    fig = go.Figure(
+        go.Scatterpolar(
+            r=r_closed,
+            theta=theta_closed,
+            fill="toself",
+            fillcolor=fill_color,
+            line=dict(color=line_color, width=2.5),
+            marker=dict(size=7, color=line_color, line=dict(width=1, color="white")),
+            hovertext=hover_closed,
+            hovertemplate="%{hovertext}<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        template="plotly_white",
+        polar=dict(
+            radialaxis=dict(
+                visible=True,
+                range=[0, 100],
+                tickvals=[0, 25, 50, 75, 100],
+                ticktext=["Min", "25%", "50%", "75%", "Max"],
+                tickfont=dict(size=9, color="#64748b"),
+                gridcolor="#e2e8f0",
+            ),
+            angularaxis=dict(
+                direction="clockwise",
+                rotation=90,  # Places Forecasted Price squarely at 12 o'clock (top)
+                tickfont=dict(size=10, color="#1e293b"),
+                gridcolor="#e2e8f0",
+            ),
+        ),
+        showlegend=False,
+        margin=dict(l=52, r=52, t=32, b=32),
+    )
+
+    summary = {
+        "price_fmt": price_fmt,
+        "price_quarter": forecast_quarter or "N/A",
+        "price_range_fmt": price_range_fmt,
+        "crime_fmt": crime_fmt,
+        "crime_year": str(crime_year) if crime_year is not None else "N/A",
+        "crime_range_fmt": crime_range_fmt,
+        "rpp_fmt": rpp_fmt,
+        "rpp_year": str(rpp_year) if rpp_year is not None else "N/A",
+        "rpp_range_fmt": rpp_range_fmt,
+        "delay_fmt": delay_fmt,
+        "delay_year": str(delay_year) if delay_year is not None else "N/A",
+        "delay_range_fmt": delay_range_fmt,
+        "unemp_fmt": unemp_fmt,
+        "unemp_quarter": unemp_quarter or "N/A",
+        "unemp_range_fmt": unemp_range_fmt,
+        "missing_price": price_val is None,
+    }
+    return fig, summary
 
 
 def calculate_monthly_home_payment(
@@ -930,51 +1151,37 @@ def render_welcome_tab(
 
 @ui.refreshable
 def render_visualization_controls() -> None:
-    """Renders the variable selector and non-NA-bounded historical window slider."""
+    """Renders the non-NA-bounded historical window slider (dependent variable is in the sidebar)."""
     max_quarters = clamp_historical_quarters()
 
     with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
-        with ui.row().classes("w-full items-center flex-wrap gap-6"):
-            def on_variable_change(e) -> None:
+        with ui.column().classes("w-full gap-1"):
+            with ui.row().classes("w-full justify-between items-center"):
+                ui.label("Historical Observation Window").classes(
+                    "text-sm font-semibold text-slate-700"
+                )
+                history_readout = ui.label(
+                    format_history_readout(state.historical_quarters, max_quarters)
+                ).classes("text-xs font-medium text-blue-700")
+
+            def on_history_change(e) -> None:
                 if e.value is not None:
-                    state.dependent_variable = str(e.value)
-                    render_visualization_controls.refresh()
+                    state.historical_quarters = int(e.value)
+                    history_readout.set_text(
+                        format_history_readout(state.historical_quarters, max_quarters)
+                    )
                     render_visualization_body.refresh()
 
-            ui.select(
-                options=VARIABLE_OPTIONS,
-                value=state.dependent_variable,
-                label="Forecasted Variable",
-                on_change=on_variable_change,
-            ).classes("w-72 bg-white")
+            slider = ui.slider(
+                min=0,
+                max=max_quarters,
+                step=1,
+                value=state.historical_quarters,
+                on_change=on_history_change,
+            ).props("label-always").classes("w-full mt-2")
 
-            with ui.column().classes("flex-1 min-w-[280px] gap-1"):
-                with ui.row().classes("w-full justify-between items-center"):
-                    ui.label("Historical Observation Window").classes(
-                        "text-sm font-semibold text-slate-700"
-                    )
-                    history_readout = ui.label(
-                        format_history_readout(state.historical_quarters, max_quarters)
-                    ).classes("text-xs font-medium text-blue-700")
-
-                def on_history_change(e) -> None:
-                    if e.value is not None:
-                        state.historical_quarters = int(e.value)
-                        history_readout.set_text(
-                            format_history_readout(state.historical_quarters, max_quarters)
-                        )
-                        render_visualization_body.refresh()
-
-                slider = ui.slider(
-                    min=0,
-                    max=max_quarters,
-                    step=1,
-                    value=state.historical_quarters,
-                    on_change=on_history_change,
-                ).props("label-always").classes("w-full mt-2")
-
-                if max_quarters == 0:
-                    slider.disable()
+            if max_quarters == 0:
+                slider.disable()
 
 
 @ui.refreshable
@@ -1059,6 +1266,237 @@ def render_visualization_body() -> None:
 
 
 @ui.refreshable
+def render_compare_metros() -> None:
+    """Renders four side-by-side metro spider plots, Move-In Date quarter buttons, and metric tables."""
+    var_label = VARIABLE_OPTIONS.get(state.dependent_variable, state.dependent_variable)
+    quarters = FORECAST_QUARTERS or ["2026 Q4", "2027 Q1", "2027 Q2", "2027 Q3"]
+    if state.selected_forecast_quarter not in quarters:
+        state.selected_forecast_quarter = quarters[0]
+
+    slot_region_ids = [state.region_id] + list(state.compare_region_ids)
+    slot_summaries: list[tuple[str, int, dict]] = []
+
+    with ui.column().classes("w-full gap-4"):
+        # Top Control Card: Move-In Date 4-Quarter Toggle Buttons + Active Variable Context
+        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
+            with ui.row().classes("w-full justify-between items-center flex-wrap gap-4"):
+                with ui.column().classes("gap-1"):
+                    ui.label("Move-In Date").classes(
+                        "text-sm font-bold text-slate-800"
+                    )
+                    with ui.row().classes("items-center gap-2 flex-wrap"):
+                        for q_label in quarters[:4]:
+                            is_active = q_label == state.selected_forecast_quarter
+
+                            def on_quarter_click(q: str = q_label) -> None:
+                                state.selected_forecast_quarter = q
+                                render_compare_metros.refresh()
+
+                            btn = ui.button(q_label, on_click=on_quarter_click).props("no-caps dense")
+                            if is_active:
+                                btn.props("color=primary").classes("px-4 py-1 font-semibold")
+                            else:
+                                btn.props("outline color=primary").classes("px-4 py-1 bg-white")
+
+                ui.label(
+                    f"Active Forecast Series: {var_label} ({state.selected_forecast_quarter})  |  "
+                    "Spider axes scaled to global min–max across all 62 metros"
+                ).classes("text-xs text-slate-600")
+
+        # Four Side-by-Side Spider Plot Cards
+        with ui.element("div").classes(
+            "w-full grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4"
+        ):
+            for idx, rid in enumerate(slot_region_ids):
+                line_color, fill_color = SPIDER_PALETTE[idx % len(SPIDER_PALETTE)]
+                city_base_label = CITY_OPTIONS.get(rid, f"Region {rid}")
+                display_title = (
+                    f"{city_base_label} (Primary)" if idx == 0 else city_base_label
+                )
+
+                fig, summary = build_metro_spider_figure(
+                    region_id=rid,
+                    dependent_variable=state.dependent_variable,
+                    forecast_quarter=state.selected_forecast_quarter,
+                    line_color=line_color,
+                    fill_color=fill_color,
+                )
+                slot_summaries.append((display_title, rid, summary))
+
+                card_border = (
+                    "border-2 border-blue-600" if idx == 0 else "border border-slate-200"
+                )
+                with ui.card().classes(f"w-full p-4 flex flex-col justify-between {card_border}"):
+                    if idx == 0:
+                        with ui.column().classes("w-full gap-1 min-h-[56px] justify-center"):
+                            ui.label(display_title).classes(
+                                "text-base font-bold text-blue-800 leading-tight"
+                            )
+                            ui.label("Primary Metro Area (from sidebar)").classes(
+                                "text-xs text-slate-500"
+                            )
+                    else:
+                        comp_idx = idx - 1
+
+                        def on_compare_city_change(e, c_idx: int = comp_idx) -> None:
+                            if e.value is not None:
+                                state.compare_region_ids[c_idx] = int(e.value)
+                                render_compare_metros.refresh()
+
+                        ui.select(
+                            options=CITY_OPTIONS,
+                            value=rid,
+                            label=f"Comparison Metro {idx}",
+                            with_input=True,
+                            on_change=on_compare_city_change,
+                        ).classes("w-full")
+
+                    ui.plotly(fig).classes("w-full h-[340px]")
+
+                    if summary["missing_price"]:
+                        ui.label(
+                            f"Note: {var_label} forecast unavailable (Insufficient Data)."
+                        ).classes("text-xs text-amber-800 italic mt-1")
+
+        # Side-by-Side Comparison Summary Table
+        with ui.card().classes("w-full p-4"):
+            ui.label("Side-by-Side Metro Comparison Values & All-Metro Ranges").classes(
+                "text-base font-semibold text-slate-800 mb-2"
+            )
+            comp_columns = [
+                {"name": "metric", "label": "Metric", "field": "metric", "align": "left"},
+                {"name": "all_range", "label": "All-Metro Min–Max Range", "field": "all_range", "align": "right"},
+            ]
+            for idx, (title, _, _) in enumerate(slot_summaries):
+                comp_columns.append(
+                    {
+                        "name": f"metro_{idx}",
+                        "label": title,
+                        "field": f"metro_{idx}",
+                        "align": "right",
+                    }
+                )
+
+            ref_sum = slot_summaries[0][2]
+            comp_rows = [
+                {
+                    "_row_id": "forecast_price",
+                    "metric": f"Forecasted {var_label} ({state.selected_forecast_quarter})",
+                    "all_range": ref_sum["price_range_fmt"],
+                    **{f"metro_{i}": s[2]["price_fmt"] for i, s in enumerate(slot_summaries)},
+                },
+                {
+                    "_row_id": "crime_rate",
+                    "metric": f"Total Crime per 100,000 ({ref_sum['crime_year']})",
+                    "all_range": ref_sum["crime_range_fmt"],
+                    **{f"metro_{i}": s[2]["crime_fmt"] for i, s in enumerate(slot_summaries)},
+                },
+                {
+                    "_row_id": "rpp",
+                    "metric": f"Regional Price Parities: All Items ({ref_sum['rpp_year']} Q1)",
+                    "all_range": ref_sum["rpp_range_fmt"],
+                    **{f"metro_{i}": s[2]["rpp_fmt"] for i, s in enumerate(slot_summaries)},
+                },
+                {
+                    "_row_id": "delay_hours",
+                    "metric": f"Annual Delay Hours / Auto Commuter ({ref_sum['delay_year']} Q1)",
+                    "all_range": ref_sum["delay_range_fmt"],
+                    **{f"metro_{i}": s[2]["delay_fmt"] for i, s in enumerate(slot_summaries)},
+                },
+                {
+                    "_row_id": "unemployment",
+                    "metric": f"Unemployment Rate Average ({ref_sum['unemp_quarter']})",
+                    "all_range": ref_sum["unemp_range_fmt"],
+                    **{f"metro_{i}": s[2]["unemp_fmt"] for i, s in enumerate(slot_summaries)},
+                },
+            ]
+            ui.table(
+                columns=comp_columns,
+                rows=comp_rows,
+                row_key="_row_id",
+            ).props("flat bordered hide-bottom").classes("w-full")
+
+        # Annual & Quarterly Series Breakdown for the Selected Metros
+        with ui.expansion(
+            "Annual & Quarterly Historical Series for Selected Metros",
+            icon="table_chart",
+        ).classes("w-full bg-white border border-slate-200 rounded"):
+            metros_data = COMPARE_DATASET.get("metros", {})
+
+            def _build_series_table(
+                series_key: str,
+                period_label: str,
+                formatter,
+                recent_n: int = 8,
+            ) -> tuple[list[dict], list[dict]]:
+                per_metro_maps: list[dict] = []
+                all_periods: list = []
+                for _, rid, _ in slot_summaries:
+                    entries = metros_data.get(rid, {}).get(series_key, [])
+                    p_map = {p: v for p, v in entries}
+                    per_metro_maps.append(p_map)
+                    for p, _ in entries:
+                        if p not in all_periods:
+                            all_periods.append(p)
+                all_periods = sorted(all_periods)[-recent_n:]
+                cols = [
+                    {"name": "period", "label": period_label, "field": "period", "align": "left"}
+                ] + [
+                    {"name": f"m_{i}", "label": title, "field": f"m_{i}", "align": "right"}
+                    for i, (title, _, _) in enumerate(slot_summaries)
+                ]
+                rows_out = []
+                for p in reversed(all_periods):
+                    r = {"period": str(p)}
+                    for i, p_map in enumerate(per_metro_maps):
+                        val = p_map.get(p)
+                        r[f"m_{i}"] = formatter(val) if val is not None else "N/A"
+                    rows_out.append(r)
+                return cols, rows_out
+
+            with ui.column().classes("w-full gap-4 p-2"):
+                ui.label(
+                    "Total Crime per 100,000 (Annual — Complete 4-Quarter Years Only)"
+                ).classes("text-sm font-semibold text-slate-800")
+                c_cols, c_rows = _build_series_table(
+                    "crime_series", "Year", lambda v: f"{v:,.1f}"
+                )
+                ui.table(columns=c_cols, rows=c_rows, row_key="period").props(
+                    "flat bordered dense hide-bottom"
+                ).classes("w-full")
+
+                ui.label(
+                    "Regional Price Parities: All Items (Annual — Q1 Values Only)"
+                ).classes("text-sm font-semibold text-slate-800")
+                r_cols, r_rows = _build_series_table(
+                    "rpp_series", "Year (Q1)", lambda v: f"{v:.2f}"
+                )
+                ui.table(columns=r_cols, rows=r_rows, row_key="period").props(
+                    "flat bordered dense hide-bottom"
+                ).classes("w-full")
+
+                ui.label(
+                    "Annual Hours of Delay per Auto Commuter (Annual — Q1 Values Only)"
+                ).classes("text-sm font-semibold text-slate-800")
+                d_cols, d_rows = _build_series_table(
+                    "delay_series", "Year (Q1)", lambda v: f"{v:.1f} hrs"
+                )
+                ui.table(columns=d_cols, rows=d_rows, row_key="period").props(
+                    "flat bordered dense hide-bottom"
+                ).classes("w-full")
+
+                ui.label(
+                    "Unemployment Rate Average (Quarterly As-Is)"
+                ).classes("text-sm font-semibold text-slate-800")
+                u_cols, u_rows = _build_series_table(
+                    "unemp_series", "Quarter", lambda v: f"{v:.2f}%"
+                )
+                ui.table(columns=u_cols, rows=u_rows, row_key="period").props(
+                    "flat bordered dense hide-bottom"
+                ).classes("w-full")
+
+
+@ui.refreshable
 def render_affordability_analysis() -> None:
     """Renders the Affordability Analysis tab for the currently selected metro and budget parameters."""
     meta = METRO_LOOKUP.get(state.region_id, {})
@@ -1109,7 +1547,6 @@ def render_affordability_analysis() -> None:
                 f"Single Family HOA: ${state.single_family_hoa_fee_amt:,.2f}/mo"
             ).classes("text-xs text-slate-600 mt-1")
 
-            # Note on state-matched property tax city
             if tax_info is not None:
                 if city_name.lower() != tax_city.lower():
                     with ui.card().classes(
@@ -1222,34 +1659,20 @@ def render_affordability_analysis() -> None:
 
 
 @ui.refreshable
-def render_predictor_usage_controls() -> None:
-    """Renders the dependent variable selector for the Model Analysis tab."""
-    with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
-        with ui.row().classes("w-full items-center flex-wrap gap-6"):
-            def on_predictor_var_change(e) -> None:
-                if e.value is not None:
-                    state.predictor_dependent_variable = str(e.value)
-                    render_predictor_usage_body.refresh()
-
-            ui.select(
-                options=VARIABLE_OPTIONS,
-                value=state.predictor_dependent_variable,
-                label="Dependent Variable",
-                on_change=on_predictor_var_change,
-            ).classes("w-72 bg-white")
-
-            ui.label(
-                "Aggregates winning model counts and predictor appearances across all metro areas."
-            ).classes("text-xs text-slate-500")
-
-
-@ui.refreshable
 def render_predictor_usage_body() -> None:
     """Renders the best-model count bar chart and total predictor appearance bar chart."""
+    var_label = VARIABLE_OPTIONS.get(state.dependent_variable, state.dependent_variable)
+
     with ui.column().classes("w-full gap-4"):
+        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none px-4 py-3"):
+            ui.label(
+                f"Active Dependent Variable: {var_label} — "
+                "Aggregates winning model counts and predictor appearances across all metro areas."
+            ).classes("text-xs font-medium text-slate-600")
+
         with ui.card().classes("w-full p-4"):
             model_counts_fig = build_model_type_counts_figure(
-                state.predictor_dependent_variable
+                state.dependent_variable
             )
             ui.plotly(model_counts_fig).classes("w-full h-[380px]")
 
@@ -1272,7 +1695,7 @@ def render_predictor_usage_body() -> None:
                 ).classes("text-xs text-slate-500")
 
             var_usage_fig, chart_height, multi_category_matches = build_variable_usage_figure(
-                state.predictor_dependent_variable,
+                state.dependent_variable,
                 state.predictor_usage_mode,
             )
             ui.plotly(var_usage_fig).classes("w-full").style(f"height: {chart_height}px;")
@@ -1300,7 +1723,9 @@ def refresh_all_outputs() -> None:
     """Centralized refresh hook called whenever sidebar inputs change."""
     render_visualization_controls.refresh()
     render_visualization_body.refresh()
+    render_compare_metros.refresh()
     render_affordability_analysis.refresh()
+    render_predictor_usage_body.refresh()
 
 
 # --- Persistent Left Sidebar (breakpoint=0 prevents auto-hiding on narrow/split screens) ---
@@ -1320,6 +1745,18 @@ with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0")
         label="Primary Metro Area (City, State)",
         with_input=True,
         on_change=on_city_change,
+    ).classes("w-full mb-3")
+
+    def on_dependent_variable_change(e) -> None:
+        if e.value is not None:
+            state.dependent_variable = str(e.value)
+            refresh_all_outputs()
+
+    ui.select(
+        options=VARIABLE_OPTIONS,
+        value=state.dependent_variable,
+        label="Dependent Variable",
+        on_change=on_dependent_variable_change,
     ).classes("w-full mb-4")
 
     ui.separator().classes("my-2")
@@ -1448,17 +1885,13 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full p-4"):
             render_visualization_body()
 
     with ui.tab_panel(compare_tab):
-        with ui.card().classes("w-full p-6"):
-            ui.label("Compare Cities").classes("text-lg font-semibold")
-            ui.label("Placeholder for cross-metro forecast comparisons.").classes("text-slate-500")
+        render_compare_metros()
 
     with ui.tab_panel(affordability_tab):
         render_affordability_analysis()
 
     with ui.tab_panel(predictor_tab):
-        with ui.column().classes("w-full gap-4"):
-            render_predictor_usage_controls()
-            render_predictor_usage_body()
+        render_predictor_usage_body()
 
     with ui.tab_panel(report_tab):
         with ui.card().classes("w-full p-6"):
