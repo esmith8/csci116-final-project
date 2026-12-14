@@ -14,6 +14,18 @@ VARIABLE_OPTIONS: dict[str, str] = {
     "multifamily_rental_price": "Multi Family Rental",
 }
 
+VARIABLE_COLORS: dict[str, str] = {
+    "condo_co_op_home_price": "#2563eb",
+    "single_family_home_price": "#0f766e",
+    "single_family_rental_price": "#d97706",
+    "multifamily_rental_price": "#7c3aed",
+}
+
+AFFORDABILITY_INCOME_OPTIONS: dict[str, str] = {
+    "after_tax": "Minimum After-Tax Income",
+    "pre_tax": "Estimated Minimum Pre-Tax Income",
+}
+
 HOME_DEPENDENT_VARIABLES: set[str] = {
     "condo_co_op_home_price",
     "single_family_home_price",
@@ -33,6 +45,7 @@ class AppState:
     dependent_variable: str = "single_family_home_price"
     predictor_dependent_variable: str = "single_family_home_price"
     predictor_usage_mode: str = "consolidated"
+    affordability_income_type: str = "pre_tax"
     historical_quarters: int = DEFAULT_HISTORICAL_QUARTERS
     retirement_contribution_pct: float = 15.0
     debt_repayment_amt: float = 1200.0
@@ -148,56 +161,29 @@ def format_monthly_and_annual_income(monthly_income: float | None) -> str:
     return f"${annual_income:,.2f}/yr (${monthly_income:,.2f}/mo)"
 
 
-def build_affordability_table_data(
+def compute_affordability_series(
     region_id: int,
     dependent_variable: str,
     annual_mortgage_rate_pct: float | None,
     annual_property_tax_pct: float | None,
-) -> tuple[str | None, str | None, list[dict], list[dict]]:
-    """Build (best_model, status_message, columns, rows) for a single dependent variable."""
+) -> tuple[str | None, str | None, bool, list[dict]]:
+    """Compute quarterly affordability metrics shared by both the line chart and tables."""
     obs_count = repo.get_insufficient_data_count(region_id, dependent_variable)
     if obs_count is not None:
-        return None, f"Insufficient Data ({obs_count} Observations, 32 needed)", [], []
+        return None, f"Insufficient Data ({obs_count} Observations, 32 needed)", False, []
 
     best_model, best_preds = repo.get_best_model_predictions(region_id, dependent_variable)
     if best_model is None or best_preds.empty:
-        return best_model, "No Forecast Data Available", [], []
+        return best_model, "No Forecast Data Available", False, []
 
-    quarters = best_preds["quarter"].tolist()
-    prices = [float(val) for val in best_preds["predicted_value"].tolist()]
     is_home = dependent_variable in HOME_DEPENDENT_VARIABLES
-
     if is_home and (annual_mortgage_rate_pct is None or annual_property_tax_pct is None):
-        return best_model, "Missing state property tax rate or MORTGAGE30US rate.", [], []
+        return best_model, "Missing state property tax rate or MORTGAGE30US rate.", is_home, []
 
-    columns: list[dict] = [
-        {
-            "name": "metric",
-            "label": "Metric",
-            "field": "metric",
-            "align": "left",
-            "sortable": False,
-        }
-    ]
-    for idx, q_label in enumerate(quarters):
-        columns.append(
-            {
-                "name": f"q_{idx}",
-                "label": q_label,
-                "field": f"q_{idx}",
-                "align": "right",
-                "sortable": False,
-            }
-        )
-
-    forecast_row: dict = {"_row_id": "forecast_price", "metric": "Forecasted Price"}
-    payment_row: dict = {"_row_id": "monthly_payment", "metric": "Estimated Monthly Payment"}
-    after_tax_row: dict = {"_row_id": "min_after_tax_income", "metric": "Minimum After-Tax Income"}
-    pre_tax_row: dict = {"_row_id": "min_pre_tax_income", "metric": "Estimated Minimum Pre-Tax Income"}
-
-    for idx, price in enumerate(prices):
-        col_key = f"q_{idx}"
-        forecast_row[col_key] = f"${price:,.2f}"
+    records: list[dict] = []
+    for _, row in best_preds.iterrows():
+        q_label = str(row["quarter"])
+        price = float(row["predicted_value"])
 
         if is_home:
             monthly_housing_cost = calculate_monthly_home_payment(
@@ -205,9 +191,10 @@ def build_affordability_table_data(
                 annual_mortgage_rate_pct=float(annual_mortgage_rate_pct),
                 annual_property_tax_pct=float(annual_property_tax_pct),
             )
-            payment_row[col_key] = f"${monthly_housing_cost:,.2f}"
+            payment_str: str | None = f"${monthly_housing_cost:,.2f}"
         else:
             monthly_housing_cost = price
+            payment_str = None
 
         min_after_tax_monthly = calculate_minimum_after_tax_income(
             monthly_housing_payment=monthly_housing_cost,
@@ -220,8 +207,190 @@ def build_affordability_table_data(
             effective_tax_rate_pct=state.effective_tax_rate_pct,
         )
 
-        after_tax_row[col_key] = format_monthly_and_annual_income(min_after_tax_monthly)
-        pre_tax_row[col_key] = format_monthly_and_annual_income(min_pre_tax_monthly)
+        records.append(
+            {
+                "quarter": q_label,
+                "price": price,
+                "price_str": f"${price:,.2f}",
+                "monthly_housing_cost": monthly_housing_cost,
+                "payment_str": payment_str,
+                "min_after_tax_monthly": min_after_tax_monthly,
+                "min_after_tax_annual": (
+                    min_after_tax_monthly * 12.0 if min_after_tax_monthly is not None else None
+                ),
+                "after_tax_str": format_monthly_and_annual_income(min_after_tax_monthly),
+                "min_pre_tax_monthly": min_pre_tax_monthly,
+                "min_pre_tax_annual": (
+                    min_pre_tax_monthly * 12.0 if min_pre_tax_monthly is not None else None
+                ),
+                "pre_tax_str": format_monthly_and_annual_income(min_pre_tax_monthly),
+            }
+        )
+
+    return best_model, None, is_home, records
+
+
+def build_affordability_income_figure(
+    region_id: int,
+    income_type: str,
+    annual_mortgage_rate_pct: float | None,
+    annual_property_tax_pct: float | None,
+) -> go.Figure:
+    """Line chart of Minimum After-Tax or Estimated Minimum Pre-Tax Income over the next 4 quarters."""
+    city_label = CITY_OPTIONS.get(region_id, f"Region {region_id}")
+    income_label = AFFORDABILITY_INCOME_OPTIONS.get(
+        income_type, "Minimum After-Tax Income"
+    )
+    annual_key = (
+        "min_pre_tax_annual" if income_type == "pre_tax" else "min_after_tax_annual"
+    )
+
+    fig = go.Figure()
+    ordered_quarters: list[str] = []
+    has_plotted_points = False
+
+    for dep_var, var_label in VARIABLE_OPTIONS.items():
+        best_model, status_msg, _, records = compute_affordability_series(
+            region_id=region_id,
+            dependent_variable=dep_var,
+            annual_mortgage_rate_pct=annual_mortgage_rate_pct,
+            annual_property_tax_pct=annual_property_tax_pct,
+        )
+        if status_msg is not None or not records:
+            continue
+
+        horizon_records = records[:4]
+        x_vals: list[str] = []
+        y_vals: list[float | None] = []
+        hover_texts: list[str] = []
+
+        for r in horizon_records:
+            q_label = r["quarter"]
+            if q_label not in ordered_quarters:
+                ordered_quarters.append(q_label)
+
+            y_val = r[annual_key]
+            if y_val is not None:
+                has_plotted_points = True
+
+            hover_lines = [
+                f"<b>{var_label}</b> ({q_label})",
+                f"Best Model: {best_model}",
+                f"Forecasted Price: {r['price_str']}",
+            ]
+            if r["payment_str"] is not None:
+                hover_lines.append(f"Estimated Monthly Payment: {r['payment_str']}")
+            hover_lines.append(f"Minimum After-Tax Income: {r['after_tax_str']}")
+            hover_lines.append(f"Estimated Minimum Pre-Tax Income: {r['pre_tax_str']}")
+
+            x_vals.append(q_label)
+            y_vals.append(y_val)
+            hover_texts.append("<br>".join(hover_lines))
+
+        color = VARIABLE_COLORS.get(dep_var, "#2563eb")
+        fig.add_trace(
+            go.Scatter(
+                x=x_vals,
+                y=y_vals,
+                mode="lines+markers",
+                name=var_label,
+                line=dict(color=color, width=3.2),
+                marker=dict(size=9, color=color, line=dict(width=1.5, color="white")),
+                hovertext=hover_texts,
+                hovertemplate="%{hovertext}<extra></extra>",
+            )
+        )
+
+    if not has_plotted_points:
+        empty_fig = go.Figure()
+        empty_fig.add_annotation(
+            text="No Plottable Income Forecast Data Available for Current Parameters",
+            xref="paper",
+            yref="paper",
+            x=0.5,
+            y=0.5,
+            showarrow=False,
+            font=dict(size=18, color="#64748b"),
+        )
+        empty_fig.update_layout(
+            title=f"{income_label} (Next 4 Quarters) — {city_label}",
+            template="plotly_white",
+            xaxis=dict(visible=False),
+            yaxis=dict(visible=False),
+            margin=dict(l=40, r=20, t=60, b=40),
+        )
+        return empty_fig
+
+    fig.update_layout(
+        title=f"{income_label} Across Housing & Rental Types (Next 4 Quarters) — {city_label}",
+        template="plotly_white",
+        xaxis=dict(
+            title="Quarter",
+            type="category",
+            categoryorder="array",
+            categoryarray=ordered_quarters,
+        ),
+        yaxis=dict(
+            title=f"Annual {income_label} ($/yr)",
+            tickprefix="$",
+            tickformat=",.0f",
+        ),
+        hovermode="closest",
+        hoverdistance=30,
+        legend_title_text="Housing / Rental Series",
+        margin=dict(l=60, r=25, t=60, b=45),
+    )
+    return fig
+
+
+def build_affordability_table_data(
+    region_id: int,
+    dependent_variable: str,
+    annual_mortgage_rate_pct: float | None,
+    annual_property_tax_pct: float | None,
+) -> tuple[str | None, str | None, list[dict], list[dict]]:
+    """Build (best_model, status_message, columns, rows) for a single dependent variable."""
+    best_model, status_msg, is_home, records = compute_affordability_series(
+        region_id=region_id,
+        dependent_variable=dependent_variable,
+        annual_mortgage_rate_pct=annual_mortgage_rate_pct,
+        annual_property_tax_pct=annual_property_tax_pct,
+    )
+    if status_msg is not None:
+        return best_model, status_msg, [], []
+
+    columns: list[dict] = [
+        {
+            "name": "metric",
+            "label": "Metric",
+            "field": "metric",
+            "align": "left",
+            "sortable": False,
+        }
+    ]
+    for idx, rec in enumerate(records):
+        columns.append(
+            {
+                "name": f"q_{idx}",
+                "label": rec["quarter"],
+                "field": f"q_{idx}",
+                "align": "right",
+                "sortable": False,
+            }
+        )
+
+    forecast_row: dict = {"_row_id": "forecast_price", "metric": "Forecasted Price"}
+    payment_row: dict = {"_row_id": "monthly_payment", "metric": "Estimated Monthly Payment"}
+    after_tax_row: dict = {"_row_id": "min_after_tax_income", "metric": "Minimum After-Tax Income"}
+    pre_tax_row: dict = {"_row_id": "min_pre_tax_income", "metric": "Estimated Minimum Pre-Tax Income"}
+
+    for idx, rec in enumerate(records):
+        col_key = f"q_{idx}"
+        forecast_row[col_key] = rec["price_str"]
+        if is_home and rec["payment_str"] is not None:
+            payment_row[col_key] = rec["payment_str"]
+        after_tax_row[col_key] = rec["after_tax_str"]
+        pre_tax_row[col_key] = rec["pre_tax_str"]
 
     rows = (
         [forecast_row, payment_row, after_tax_row, pre_tax_row]
@@ -936,6 +1105,33 @@ def render_affordability_analysis() -> None:
                         "Warning: Effective Tax Rate (%) is 100% or greater, so Estimated Minimum Pre-Tax Income "
                         "cannot be computed."
                     ).classes("text-xs font-medium text-red-800")
+
+        # Income Trajectory Line Chart Card
+        with ui.card().classes("w-full p-4"):
+            with ui.row().classes("w-full items-center justify-between flex-wrap gap-4 mb-2"):
+                ui.label("Minimum Required Income to Relocate and Maintain Desired Lifestyle (Next 4 Quarters)").classes(
+                    "text-base font-semibold text-slate-800"
+                )
+
+                def on_income_type_change(e) -> None:
+                    if e.value is not None:
+                        state.affordability_income_type = str(e.value)
+                        render_affordability_analysis.refresh()
+
+                ui.select(
+                    options=AFFORDABILITY_INCOME_OPTIONS,
+                    value=state.affordability_income_type,
+                    label="Income Metric",
+                    on_change=on_income_type_change,
+                ).classes("w-72 bg-white")
+
+            income_fig = build_affordability_income_figure(
+                region_id=state.region_id,
+                income_type=state.affordability_income_type,
+                annual_mortgage_rate_pct=mortgage_rate_pct,
+                annual_property_tax_pct=tax_rate_pct,
+            )
+            ui.plotly(income_fig).classes("w-full h-[430px]")
 
         # Four Dependent Variable Affordability Tables
         for dep_var, var_label in VARIABLE_OPTIONS.items():
