@@ -10,8 +10,8 @@ from db import HousingRepository
 VARIABLE_OPTIONS: dict[str, str] = {
     "condo_co_op_home_price": "Condo / Co-op Home Price",
     "single_family_home_price": "Single Family Home Price",
-    "single_family_rental_price": "Single Family Rental",
-    "multifamily_rental_price": "Multi Family Rental",
+    "single_family_rental_price": "Single Family Monthly Rent",
+    "multifamily_rental_price": "Multi Family Monthly Rent",
 }
 
 VARIABLE_COLORS: dict[str, str] = {
@@ -151,7 +151,7 @@ def build_metro_spider_figure(
     line_color: str,
     fill_color: str,
 ) -> tuple[go.Figure, dict]:
-    """Build a 5-spoke spider plot with Forecasted Price at 12 o'clock and global min-max range."""
+    """Build a 5-spoke spider plot with Forecasted Dependent Variable at 12 o'clock and global min-max range."""
     var_label = VARIABLE_OPTIONS.get(dependent_variable, dependent_variable)
     forecasts = COMPARE_DATASET.get("forecasts", {})
     forecast_ranges = COMPARE_DATASET.get("forecast_ranges", {})
@@ -182,6 +182,18 @@ def build_metro_spider_figure(
     unemp_quarter = unemp_latest[0] if unemp_latest else None
     unemp_val = unemp_latest[1] if unemp_latest else None
     unemp_min, unemp_max = static_ranges.get("unemployment_pct", (None, None))
+
+    missing_variables: list[str] = []
+    if price_val is None:
+        missing_variables.append(f"Forecasted {var_label} (Insufficient Data)")
+    if crime_val is None:
+        missing_variables.append("Total Crime per 100k (NA)")
+    if rpp_val is None:
+        missing_variables.append("Regional Price Parity: All Items (NA)")
+    if delay_val is None:
+        missing_variables.append("Annual Delay Hours / Auto Commuter (NA)")
+    if unemp_val is None:
+        missing_variables.append("Unemployment Rate Average (NA)")
 
     price_r = normalize_to_all_metro_range(price_val, price_min, price_max)
     crime_r = normalize_to_all_metro_range(crime_val, crime_min, crime_max)
@@ -230,7 +242,7 @@ def build_metro_spider_figure(
     )
 
     spoke_labels = [
-        "Forecasted<br>Price",
+        f"Forecasted<br>{var_label}",
         "Total Crime<br>per 100k",
         "Regional Price<br>Parity (All Items)",
         "Annual Delay<br>Hrs / Commuter",
@@ -299,13 +311,13 @@ def build_metro_spider_figure(
             ),
             angularaxis=dict(
                 direction="clockwise",
-                rotation=90,  # Places Forecasted Price squarely at 12 o'clock (top)
-                tickfont=dict(size=10, color="#1e293b"),
+                rotation=90,  # Places Forecasted Dependent Variable squarely at 12 o'clock (top)
+                tickfont=dict(size=9.5, color="#1e293b"),
                 gridcolor="#e2e8f0",
             ),
         ),
         showlegend=False,
-        margin=dict(l=52, r=52, t=32, b=32),
+        margin=dict(l=82, r=82, t=42, b=34),
     )
 
     summary = {
@@ -324,7 +336,7 @@ def build_metro_spider_figure(
         "unemp_fmt": unemp_fmt,
         "unemp_quarter": unemp_quarter or "N/A",
         "unemp_range_fmt": unemp_range_fmt,
-        "missing_price": price_val is None,
+        "missing_variables": missing_variables,
     }
     return fig, summary
 
@@ -582,6 +594,7 @@ def build_affordability_table_data(
     annual_property_tax_pct: float | None,
 ) -> tuple[str | None, str | None, list[dict], list[dict]]:
     """Build (best_model, status_message, columns, rows) for a single dependent variable."""
+    var_label = VARIABLE_OPTIONS.get(dependent_variable, dependent_variable)
     best_model, status_msg, is_home, records = compute_affordability_series(
         region_id=region_id,
         dependent_variable=dependent_variable,
@@ -611,7 +624,7 @@ def build_affordability_table_data(
             }
         )
 
-    forecast_row: dict = {"_row_id": "forecast_price", "metric": "Forecasted Price"}
+    forecast_row: dict = {"_row_id": "forecast_price", "metric": f"Forecasted {var_label}"}
     payment_row: dict = {"_row_id": "monthly_payment", "metric": "Estimated Monthly Payment"}
     after_tax_row: dict = {"_row_id": "min_after_tax_income", "metric": "Minimum After-Tax Income"}
     pre_tax_row: dict = {"_row_id": "min_pre_tax_income", "metric": "Estimated Minimum Pre-Tax Income"}
@@ -630,7 +643,6 @@ def build_affordability_table_data(
         else [forecast_row, after_tax_row, pre_tax_row]
     )
     return best_model, None, columns, rows
-
 
 def build_insufficient_data_figure(obs_count: int, city_label: str, var_label: str) -> go.Figure:
     """Render an empty figure displaying the exact insufficient data message."""
@@ -653,7 +665,6 @@ def build_insufficient_data_figure(obs_count: int, city_label: str, var_label: s
         margin=dict(l=40, r=20, t=60, b=40),
     )
     return fig
-
 
 def build_predictions_figure(
     region_id: int,
@@ -1267,7 +1278,7 @@ def render_visualization_body() -> None:
 
 @ui.refreshable
 def render_compare_metros() -> None:
-    """Renders four side-by-side metro spider plots, Move-In Date quarter buttons, and metric tables."""
+    """Renders the Compare Metros title, four side-by-side metro spider plots, Forecast Date buttons, and metric tables."""
     var_label = VARIABLE_OPTIONS.get(state.dependent_variable, state.dependent_variable)
     quarters = FORECAST_QUARTERS or ["2026 Q4", "2027 Q1", "2027 Q2", "2027 Q3"]
     if state.selected_forecast_quarter not in quarters:
@@ -1277,11 +1288,17 @@ def render_compare_metros() -> None:
     slot_summaries: list[tuple[str, int, dict]] = []
 
     with ui.column().classes("w-full gap-4"):
-        # Top Control Card: Move-In Date 4-Quarter Toggle Buttons + Active Variable Context
+        # Title Section
+        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-5"):
+            ui.label(
+                "Metro Comparison (lower values are better; axes scaled to all-metro min–max)"
+            ).classes("text-xl font-bold text-slate-900")
+
+        # Forecast Date 4-Quarter Toggle Buttons + Active Variable Context
         with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
             with ui.row().classes("w-full justify-between items-center flex-wrap gap-4"):
                 with ui.column().classes("gap-1"):
-                    ui.label("Move-In Date").classes(
+                    ui.label("Forecast Date").classes(
                         "text-sm font-bold text-slate-800"
                     )
                     with ui.row().classes("items-center gap-2 flex-wrap"):
@@ -1299,13 +1316,12 @@ def render_compare_metros() -> None:
                                 btn.props("outline color=primary").classes("px-4 py-1 bg-white")
 
                 ui.label(
-                    f"Active Forecast Series: {var_label} ({state.selected_forecast_quarter})  |  "
-                    "Spider axes scaled to global min–max across all 62 metros"
+                    f"Active Forecast Series: {var_label} ({state.selected_forecast_quarter})"
                 ).classes("text-xs text-slate-600")
 
         # Four Side-by-Side Spider Plot Cards
         with ui.element("div").classes(
-            "w-full grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4"
+            "w-full grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch"
         ):
             for idx, rid in enumerate(slot_region_ids):
                 line_color, fill_color = SPIDER_PALETTE[idx % len(SPIDER_PALETTE)]
@@ -1326,37 +1342,43 @@ def render_compare_metros() -> None:
                 card_border = (
                     "border-2 border-blue-600" if idx == 0 else "border border-slate-200"
                 )
-                with ui.card().classes(f"w-full p-4 flex flex-col justify-between {card_border}"):
-                    if idx == 0:
-                        with ui.column().classes("w-full gap-1 min-h-[56px] justify-center"):
+                with ui.card().classes(
+                    f"w-full h-full p-3 flex flex-col justify-start {card_border}"
+                ):
+                    with ui.column().classes("w-full h-[64px] shrink-0 justify-center gap-1"):
+                        if idx == 0:
                             ui.label(display_title).classes(
                                 "text-base font-bold text-blue-800 leading-tight"
                             )
                             ui.label("Primary Metro Area (from sidebar)").classes(
                                 "text-xs text-slate-500"
                             )
-                    else:
-                        comp_idx = idx - 1
+                        else:
+                            comp_idx = idx - 1
 
-                        def on_compare_city_change(e, c_idx: int = comp_idx) -> None:
-                            if e.value is not None:
-                                state.compare_region_ids[c_idx] = int(e.value)
-                                render_compare_metros.refresh()
+                            def on_compare_city_change(e, c_idx: int = comp_idx) -> None:
+                                if e.value is not None:
+                                    state.compare_region_ids[c_idx] = int(e.value)
+                                    render_compare_metros.refresh()
 
-                        ui.select(
-                            options=CITY_OPTIONS,
-                            value=rid,
-                            label=f"Comparison Metro {idx}",
-                            with_input=True,
-                            on_change=on_compare_city_change,
-                        ).classes("w-full")
+                            ui.select(
+                                options=CITY_OPTIONS,
+                                value=rid,
+                                label=f"Comparison Metro {idx}",
+                                with_input=True,
+                                on_change=on_compare_city_change,
+                            ).classes("w-full")
 
-                    ui.plotly(fig).classes("w-full h-[340px]")
+                    ui.plotly(fig).classes("w-full h-[340px] shrink-0")
 
-                    if summary["missing_price"]:
-                        ui.label(
-                            f"Note: {var_label} forecast unavailable (Insufficient Data)."
-                        ).classes("text-xs text-amber-800 italic mt-1")
+                    if summary["missing_variables"]:
+                        with ui.card().classes(
+                            "w-full bg-amber-50 border border-amber-200 shadow-none px-3 py-2 mt-2"
+                        ):
+                            ui.label(
+                                "NA / Insufficient Data: "
+                                + ", ".join(summary["missing_variables"])
+                            ).classes("text-xs text-amber-900 leading-snug")
 
         # Side-by-Side Comparison Summary Table
         with ui.card().classes("w-full p-4"):
@@ -1393,13 +1415,13 @@ def render_compare_metros() -> None:
                 },
                 {
                     "_row_id": "rpp",
-                    "metric": f"Regional Price Parities: All Items ({ref_sum['rpp_year']} Q1)",
+                    "metric": f"Regional Price Parities: All Items ({ref_sum['rpp_year']})",
                     "all_range": ref_sum["rpp_range_fmt"],
                     **{f"metro_{i}": s[2]["rpp_fmt"] for i, s in enumerate(slot_summaries)},
                 },
                 {
                     "_row_id": "delay_hours",
-                    "metric": f"Annual Delay Hours / Auto Commuter ({ref_sum['delay_year']} Q1)",
+                    "metric": f"Annual Delay Hours / Auto Commuter ({ref_sum['delay_year']})",
                     "all_range": ref_sum["delay_range_fmt"],
                     **{f"metro_{i}": s[2]["delay_fmt"] for i, s in enumerate(slot_summaries)},
                 },
