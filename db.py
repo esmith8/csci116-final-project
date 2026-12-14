@@ -275,6 +275,71 @@ class HousingRepository:
             cur = conn.execute(query, (int(region_id), dependent_variable))
             row = cur.fetchone()
         return str(row[0]) if row is not None else None
+    
+    def get_state_property_tax(self, state: str) -> dict | None:
+        """Fetch property_tax_city and property_tax_rate_percent_2025 by state from housing_data.db."""
+        query = """
+            SELECT state, property_tax_city, property_tax_rate_percent_2025
+            FROM state_mappings
+            WHERE UPPER(TRIM(state)) = UPPER(TRIM(?))
+            LIMIT 1
+        """
+        with sqlite3.connect(self.housing_db) as conn:
+            cur = conn.execute(query, (str(state),))
+            row = cur.fetchone()
+
+        if row is None:
+            return None
+
+        return {
+            "state": str(row[0]),
+            "property_tax_city": str(row[1]),
+            "property_tax_rate_percent_2025": float(row[2]),
+        }
+
+    def get_latest_mortgage_rate(self) -> dict | None:
+        """Fetch the most recent MORTGAGE30US value and date from fred_data in housing_data.db."""
+        query = """
+            SELECT date, value
+            FROM fred_data
+            WHERE series_code = 'MORTGAGE30US'
+              AND value IS NOT NULL
+        """
+        with sqlite3.connect(self.housing_db) as conn:
+            df = pd.read_sql_query(query, conn)
+
+        if df.empty:
+            return None
+
+        df["dt"] = pd.to_datetime(df["date"], errors="coerce")
+        df = df.sort_values(["dt", "date"], ascending=[False, False]).reset_index(drop=True)
+        latest = df.iloc[0]
+        return {
+            "rate_percent": float(latest["value"]),
+            "date": str(latest["date"])[:10],
+        }
+
+    def get_best_model_predictions(
+        self,
+        region_id: int,
+        dependent_variable: str,
+    ) -> tuple[str | None, pd.DataFrame]:
+        """Return (best_model, 4-quarter forecast DataFrame) for a metro and dependent variable."""
+        best_model = self.get_best_model(region_id, dependent_variable)
+        if best_model is None:
+            return None, pd.DataFrame()
+
+        pred_df = self.get_predictions(region_id, dependent_variable)
+        if pred_df.empty:
+            return best_model, pred_df
+
+        best_preds = (
+            pred_df[pred_df["model"] == best_model]
+            .sort_values("dt")
+            .head(4)
+            .reset_index(drop=True)
+        )
+        return best_model, best_preds
 
     def get_predictions(self, region_id: int, dependent_variable: str) -> pd.DataFrame:
         """Fetch forecasts >= forecast_date and format timestamps into 'YYYY Q#' labels."""
