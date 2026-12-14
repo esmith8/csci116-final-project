@@ -403,7 +403,7 @@ def build_variable_usage_figure(dependent_variable: str) -> tuple[go.Figure, int
         return fig, 360
 
     max_count = int(df["count"].max())
-    chart_height = max(520, len(df) * 26 + 140)
+    chart_height = max(560, len(df) * 26 + 180)
     custom_breakdown = list(zip(df["pc_count"], df["var_count"], df["xreg_count"]))
 
     fig = go.Figure(
@@ -427,13 +427,20 @@ def build_variable_usage_figure(dependent_variable: str) -> tuple[go.Figure, int
         )
     )
     fig.update_layout(
-        title=(
-            f"Predictor Appearances in Best Models — {var_label} "
-            f"({len(df)} Unique Predictors, {int(df['count'].sum())} Total Appearances)"
+        title=dict(
+            text=(
+                f"Predictor Appearances in Best Models — {var_label} "
+                f"({len(df)} Unique Predictors, {int(df['count'].sum())} Total Appearances)"
+            ),
+            y=0.985,
+            yanchor="top",
         ),
         template="plotly_white",
         xaxis=dict(
-            title="Total Appearances in Best Models (PCs + VAR + XREG ARIMA)",
+            title=dict(
+                text="Total Appearances in Best Models (PCs + Standalone VAR + XREG ARIMA)",
+                standoff=20,
+            ),
             range=[0, max(1, max_count * 1.12)],
             tickformat=",d",
             side="top",
@@ -444,7 +451,7 @@ def build_variable_usage_figure(dependent_variable: str) -> tuple[go.Figure, int
             automargin=True,
             tickfont=dict(size=11),
         ),
-        margin=dict(l=320, r=45, t=95, b=40),
+        margin=dict(l=320, r=45, t=135, b=40),
         height=chart_height,
     )
     return fig, chart_height
