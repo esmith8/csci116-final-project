@@ -22,6 +22,29 @@ MODEL_TYPE_ORDER: list[str] = [
     "VAR",
 ]
 
+PREDICTOR_CONSOLIDATION_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("PCE (Personal Consumption Expenditures)", ("pce",)),
+    ("Employment and Wages", ("qcew", "job openings", "employees", "employment", "unemployment")),
+    ("RPP (Regional Price Parities)", ("rpp",)),
+    ("Electricity (Sales + Prices)", ("electricity",)),
+    ("Airport", ("airport",)),
+    ("Traffic", ("auto", "commuter", "commuters", "street", "congestion", "travel time index", "fuel", "freeway", "miles", "gasoline")),
+    ("Housing / Rental", ("bps", "nahb", "housing", "home", "homeownership", "rental", "hmi", "mortgage", "homeowner")),
+    ("Resident Population", ("resident population",)),
+    ("Crime", ("crime",)),
+    ("Taxes", ("taxes",)),
+    ("GDP", ("gdp", "gross domestic product")),
+    ("National Park Visits", ("total visits",)),
+]
+
+COMPILED_CONSOLIDATION_RULES: list[tuple[str, tuple[re.Pattern[str], ...]]] = [
+    (
+        category_label,
+        tuple(re.compile(rf"\b{re.escape(kw.lower())}\b") for kw in keywords),
+    )
+    for category_label, keywords in PREDICTOR_CONSOLIDATION_RULES
+]
+
 ARMA_COEFF_PATTERN = re.compile(r"(?:sma|ma|sar|ar)\d+", re.IGNORECASE)
 
 
@@ -81,6 +104,8 @@ def parse_predictor_string(raw_name: str, fred_lookup: dict[str, str]) -> tuple[
         cleaned = cleaned.replace("_", " ")
 
         cleaned = re.sub(r"\bpce\b", "PCE", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\bhmi\b", "NAHB/Wells Fargo Housing Market Index (HMI)", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\birpd\b", "Implicit Regional Price Deflator", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\brpp\b", "RPP", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\bqcew\b", "QCEW", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\bnahb\b", "NAHB", cleaned, flags=re.IGNORECASE)
@@ -90,6 +115,16 @@ def parse_predictor_string(raw_name: str, fred_lookup: dict[str, str]) -> tuple[
         display_name = " ".join(w[0].upper() + w[1:] if w else "" for w in words)
 
     return display_name, lag_val, transformation
+
+
+def get_matching_consolidation_categories(final_name: str) -> list[str]:
+    """Return all consolidation categories matching standalone words/phrases in lowercased final_name."""
+    lower_name = str(final_name).lower()
+    return [
+        category_label
+        for category_label, patterns in COMPILED_CONSOLIDATION_RULES
+        if any(pattern.search(lower_name) for pattern in patterns)
+    ]
 
 
 class HousingRepository:
@@ -440,7 +475,7 @@ class HousingRepository:
         return result
 
     def get_best_model_variable_usage(self, dependent_variable: str) -> pd.DataFrame:
-        """Count total predictor appearances across PCs, standalone VAR, and XREG ARIMA for winning models."""
+        """Count total predictor appearances across PCs, VAR variables, and XREG ARIMA for winning models."""
         if dependent_variable not in ALLOWED_DEPENDENT_VARIABLES:
             raise ValueError(f"Unsupported dependent_variable: {dependent_variable}")
 
@@ -496,16 +531,18 @@ class HousingRepository:
                 & (xreg_df["raw_var"].astype(str).str.lower() != "drift")
             ].copy()
 
-        # Partition best models into mutually exclusive families so DFM is counted only in PC, never VAR
-        model_lower = best_df["model"].astype(str).str.lower()
-        best_pc = best_df[model_lower.str.contains("dfm|nnetar", regex=True)]
-        best_var = best_df[model_lower.str.contains("var", regex=False) & ~model_lower.str.contains("dfm", regex=False)]
-        best_xreg = best_df[model_lower.str.contains("regression", regex=False)]
+        # Partition best models by canonical family so DFM models only count under PCs (never VAR)
+        best_model_family = best_df["model"].astype(str).apply(classify_model_type)
+        best_pc_models = best_df[
+            best_model_family.isin({"Dynamic Factor Model", "Neural Network Autoregressive"})
+        ]
+        best_var_models = best_df[best_model_family == "VAR"]
+        best_xreg_models = best_df[best_model_family == "Regression with ARIMA"]
 
         join_keys = ["region_id", "dependent_variable", "model"]
-        matched_pc = pd.merge(best_pc, pc_df, on=join_keys, how="inner")
-        matched_var = pd.merge(best_var, var_df, on=join_keys, how="inner")
-        matched_xreg = pd.merge(best_xreg, xreg_df, on=join_keys, how="inner")
+        matched_pc = pd.merge(best_pc_models, pc_df, on=join_keys, how="inner")
+        matched_var = pd.merge(best_var_models, var_df, on=join_keys, how="inner")
+        matched_xreg = pd.merge(best_xreg_models, xreg_df, on=join_keys, how="inner")
 
         matched_pc["source"] = "PC"
         matched_var["source"] = "VAR"
@@ -532,3 +569,48 @@ class HousingRepository:
             .reset_index(drop=True)
         )
         return grouped
+
+    def get_consolidated_best_model_variable_usage(
+        self,
+        dependent_variable: str,
+    ) -> tuple[pd.DataFrame, list[tuple[str, list[str]]]]:
+        """Aggregate predictor appearances into thematic groups; return (df, multi_category_matches)."""
+        raw_df = self.get_best_model_variable_usage(dependent_variable)
+        if raw_df.empty:
+            return raw_df, []
+
+        expanded_rows: list[dict] = []
+        multi_category_matches: list[tuple[str, list[str]]] = []
+
+        for _, row in raw_df.iterrows():
+            var_name = str(row["variable"])
+            matched_categories = get_matching_consolidation_categories(var_name)
+            if len(matched_categories) > 1:
+                multi_category_matches.append((var_name, matched_categories))
+
+            targets = matched_categories if matched_categories else [var_name]
+            for target_label in targets:
+                expanded_rows.append(
+                    {
+                        "variable": target_label,
+                        "count": int(row["count"]),
+                        "pc_count": int(row["pc_count"]),
+                        "var_count": int(row["var_count"]),
+                        "xreg_count": int(row["xreg_count"]),
+                    }
+                )
+
+        consolidated_df = (
+            pd.DataFrame(expanded_rows)
+            .groupby("variable", as_index=False)
+            .agg(
+                count=("count", "sum"),
+                pc_count=("pc_count", "sum"),
+                var_count=("var_count", "sum"),
+                xreg_count=("xreg_count", "sum"),
+            )
+            .sort_values(["count", "variable"], ascending=[False, True])
+            .reset_index(drop=True)
+        )
+        multi_category_matches.sort(key=lambda item: item[0])
+        return consolidated_df, multi_category_matches
