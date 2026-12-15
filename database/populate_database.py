@@ -33,6 +33,8 @@ from parsers.parse_state_taxes import parse_state_taxes
 from parsers.parse_fred_series import parse_fred_series
 from parsers.parse_enrollment import parse_enrollment
 from parsers.parse_zhvi import parse_zhvi
+from parsers.parse_acs_s1901 import parse_acs_s1901
+from parsers.parse_current_state_tax_brackets import parse_current_state_tax_brackets
 
 # Initial dictionary keys
 API_KEYS = "API_KEYS"
@@ -75,6 +77,9 @@ TRAFFIC_CONGESTION_PATH = "traffic_congestion_path"
 STATE_TAX_PATH = "state_tax_path"
 DATABASE_PATH = "database_path"
 
+ACS_S1901_PATH = "acs_s1901_path"
+CURRENT_STATE_TAX_BRACKETS_PATH = "current_state_tax_brackets_path"
+
 # It is necessary to keep track of the relative location of config so it can be applied to all of the file names stored in config.
 CONFIG_RELATIVE_LOCATION = "../"
 CONFIG_FILENAME = "config_template.toml"
@@ -116,6 +121,9 @@ state_tax_path = make_config_path_relative(config[DATA_PATHS][STATE_TAX_PATH])
 
 database_path = make_config_path_relative(config[DATABASE][DATABASE_PATH])
 fred_api_key = config[API_KEYS][FRED]
+
+acs_s1901_path = make_config_path_relative(config[DATA_PATHS][ACS_S1901_PATH])
+current_state_tax_brackets_path = make_config_path_relative(config[DATA_PATHS][CURRENT_STATE_TAX_BRACKETS_PATH])
 
 x13_folder = str(make_config_path_relative(config["X13"]["x13_folder"])) # Needs to be a str because that is what statsmodels expects
 
@@ -171,6 +179,7 @@ pce_df = parse_state_personal_consumption_expenditures(state_personal_consumptio
 traffic_congestion_df = parse_traffic_congestion(traffic_congestion_path = traffic_congestion_path)
 
 state_tax_df = parse_state_taxes(state_tax_path = state_tax_path)
+
 enrollment_df = parse_enrollment(enrollment_path = enrollment_path)
 
 # It is necessary to extract all FRED codes from the metropolitan areas, census region, state, and national tables.
@@ -230,6 +239,17 @@ zhvi_df = parse_zhvi(
     x13_folder = x13_folder
 )
 
+acs_s1901_df, acs_s1901_metadata_df = parse_acs_s1901(acs_s1901_path=acs_s1901_path)
+
+(
+    state_income_tax_brackets_df,
+    state_income_tax_deductions_df,
+    federal_income_tax_brackets_df,
+    federal_standard_deductions_df,
+) = parse_current_state_tax_brackets(
+    current_state_tax_brackets_path=current_state_tax_brackets_path
+)
+
 # Used Gemini Hydrogen 4.0 for dataframe sql table logic.
 dataframes = {
     "known_offenses": known_offenses_df,
@@ -256,7 +276,13 @@ dataframes = {
     "state_mappings": state_series_df,
     "census_region_mappings": census_region_series_df,
     "national_mappings": national_series_df,
-    "zhvi": zhvi_df
+    "zhvi": zhvi_df,
+    "acs_s1901": acs_s1901_df,
+    "acs_s1901_metadata": acs_s1901_metadata_df,
+    "state_income_tax_brackets": state_income_tax_brackets_df,
+    "state_income_tax_deductions": state_income_tax_deductions_df,
+    "federal_income_tax_brackets": federal_income_tax_brackets_df,
+    "federal_standard_deductions": federal_standard_deductions_df
 }
 
 # Connect to (or create) the SQLite database
