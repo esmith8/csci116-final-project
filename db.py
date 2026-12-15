@@ -634,7 +634,7 @@ class HousingRepository:
                        households_median_income_dollars_est,
                        married_couple_families_median_income_dollars_est,
                        nonfamily_households_median_income_dollars_est
-                FROM acs_s1901_2025
+                FROM acs_s1901
                 WHERE area_fips_code IS NOT NULL
                   AND TRIM(CAST(area_fips_code AS TEXT)) != ''
                 """,

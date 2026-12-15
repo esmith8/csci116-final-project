@@ -5,6 +5,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from db import HousingRepository
+import os
 
 
 VARIABLE_OPTIONS: dict[str, str] = {
@@ -936,10 +937,18 @@ def compute_benchmark_line_annotations(
     series_y_values: list[list[float]],
     ordered_quarters: list[str],
     chart_height_px: int = 430,
+    chart_width_px: int = 900,
 ) -> tuple[list[float], list[dict]]:
     """
-    Compute y-axis bounds [y_min, y_max] and non-overlapping Plotly annotations
-    for multiple horizontal reference lines (2025 ACS S1901 median incomes).
+    Compute y-axis bounds [y_min, y_max] and collision-free Plotly annotations
+    for horizontal reference lines (2025 ACS S1901 median incomes).
+
+    Placement priority per benchmark line:
+      1. Directly below the horizontal line (no arrow) if clear of all data curves,
+         other reference lines, and existing labels.
+      2. Directly above the horizontal line (no arrow) if clear.
+      3. Nearest open whitespace (preferring minimal vertical distance from the line)
+         with a connecting line/arrow pointing directly to the associated reference line.
     """
     bench_vals = [float(b["value"]) for b in benchmarks]
     all_y = [y for ys in series_y_values for y in ys if y is not None] + bench_vals
@@ -948,147 +957,273 @@ def compute_benchmark_line_annotations(
     raw_span = max(raw_max - raw_min, max(bench_vals) * 0.15, 5000.0)
 
     y_min = max(0.0, raw_min - raw_span * 0.18)
-    y_max = raw_max + raw_span * 0.14
-    y_span = max(y_max - y_min, 1.0)
+    y_max = raw_max + raw_span * 0.16
 
-    plot_area_px = max(chart_height_px - 140, 180)
-    min_clearance = y_span * (24.0 / plot_area_px)
-    label_half_height = y_span * (11.0 / plot_area_px)
+    plot_height_px = max(chart_height_px - 135, 180)
+    plot_width_px = max(chart_width_px - 110, 320)
+    n_cats = max(len(ordered_quarters), 1)
 
-    occupied: list[tuple[float, float]] = []
-    line_half_pad = y_span * (9.0 / plot_area_px)
+    def _x_to_paper(x_idx: float) -> float:
+        return (x_idx + 0.5) / n_cats
+
+    def _paper_to_x(p_x: float) -> float:
+        return p_x * n_cats - 0.5
+
+    # Build piecewise-linear segments in (paper_x, data_y) for every plotted series
+    segments: list[tuple[float, float, float, float]] = []
     for ys in series_y_values:
-        valid = [y for y in ys if y is not None]
-        if valid:
-            occupied.append((min(valid) - line_half_pad, max(valid) + line_half_pad))
+        pts: list[tuple[float, float]] = []
+        for idx, y_val in enumerate(ys):
+            if y_val is not None:
+                pts.append((_x_to_paper(float(idx)), float(y_val)))
+        if len(pts) == 1:
+            px0, py0 = pts[0]
+            segments.append((max(0.0, px0 - 0.04), py0, min(1.0, px0 + 0.04), py0))
+        else:
+            for i in range(len(pts) - 1):
+                segments.append((pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]))
 
-    ref_line_pad = y_span * (4.0 / plot_area_px)
-    for b_val in bench_vals:
-        occupied.append((b_val - ref_line_pad, b_val + ref_line_pad))
+    def _estimate_box_width_paper(text: str) -> float:
+        est_px = len(text) * 6.1 + 16.0
+        return min(0.68, max(0.24, est_px / plot_width_px))
+
+    # Placed label boxes stored in (paper_x0, paper_x1, data_y0, data_y1)
+    placed_boxes: list[tuple[float, float, float, float]] = []
+
+    def _box_is_clear(
+        px0: float,
+        px1: float,
+        by0: float,
+        by1: float,
+        cur_y_min: float,
+        cur_y_max: float,
+        own_val: float,
+    ) -> bool:
+        y_span = max(cur_y_max - cur_y_min, 1.0)
+        line_pad_y = y_span * (8.0 / plot_height_px)
+        other_ref_pad_y = y_span * (5.0 / plot_height_px)
+        own_ref_pad_y = y_span * (2.5 / plot_height_px)
+        box_pad_y = y_span * (4.0 / plot_height_px)
+        box_pad_x = 0.012
+
+        # 1. Keep inside vertical plot area
+        if by0 < cur_y_min + y_span * (4.0 / plot_height_px):
+            return False
+        if by1 > cur_y_max - y_span * (4.0 / plot_height_px):
+            return False
+
+        # 2. Avoid overlapping any horizontal ACS reference line
+        for r_val in bench_vals:
+            pad = own_ref_pad_y if abs(r_val - own_val) < 1e-6 else other_ref_pad_y
+            if (by0 - pad) <= r_val <= (by1 + pad):
+                return False
+
+        # 3. Avoid overlapping any previously placed label box
+        for ox0, ox1, oy0, oy1 in placed_boxes:
+            x_overlap = (px0 - box_pad_x) < ox1 and (px1 + box_pad_x) > ox0
+            y_overlap = (by0 - box_pad_y) < oy1 and (by1 + box_pad_y) > oy0
+            if x_overlap and y_overlap:
+                return False
+
+        # 4. Avoid overlapping any plotted data series segment within [px0, px1]
+        for sx0, sy0, sx1, sy1 in segments:
+            seg_min_x = min(sx0, sx1)
+            seg_max_x = max(sx0, sx1)
+            ov_x0 = max(px0 - box_pad_x, seg_min_x)
+            ov_x1 = min(px1 + box_pad_x, seg_max_x)
+            if ov_x0 > ov_x1:
+                continue
+
+            if abs(sx1 - sx0) < 1e-9:
+                seg_y_lo = min(sy0, sy1)
+                seg_y_hi = max(sy0, sy1)
+            else:
+                t0 = (ov_x0 - sx0) / (sx1 - sx0)
+                t1 = (ov_x1 - sx0) / (sx1 - sx0)
+                ya = sy0 + t0 * (sy1 - sy0)
+                yb = sy0 + t1 * (sy1 - sy0)
+                seg_y_lo = min(ya, yb)
+                seg_y_hi = max(ya, yb)
+
+            if (seg_y_lo - line_pad_y) <= by1 and (seg_y_hi + line_pad_y) >= by0:
+                return False
+
+        return True
 
     annotations: list[dict] = []
     base_font = dict(size=10.5, color="#1e293b")
-    anchor_x = 0.12 if len(ordered_quarters) > 1 else 0
 
     for b in sorted(benchmarks, key=lambda item: float(item["value"]), reverse=True):
         val = float(b["value"])
         label_text = str(b["label"])
         line_color = str(b.get("color", "#334155"))
+        box_w = _estimate_box_width_paper(label_text)
 
-        below_top = max([hi for lo, hi in occupied if hi <= val - ref_line_pad], default=y_min)
-        above_bot = min([lo for lo, hi in occupied if lo >= val + ref_line_pad], default=y_max)
+        y_span = max(y_max - y_min, 1.0)
+        box_h = y_span * (20.0 / plot_height_px)
+        adj_gap = y_span * (3.5 / plot_height_px)
 
-        clearance_below = val - below_top
-        clearance_above = above_bot - val
+        x_candidates: list[tuple[float, float, str]] = [
+            (0.01, min(0.99, 0.01 + box_w), "left"),
+            (max(0.01, 0.99 - box_w), 0.99, "right"),
+            (max(0.01, 0.5 - box_w * 0.5), min(0.99, 0.5 + box_w * 0.5), "center"),
+        ]
 
-        if clearance_below >= min_clearance:
-            annotations.append(
-                dict(
-                    text=label_text,
-                    xref="paper",
-                    x=0.01,
-                    xanchor="left",
-                    yref="y",
-                    y=val,
-                    yanchor="top",
-                    yshift=-3,
-                    showarrow=False,
-                    font=base_font,
-                    bgcolor="rgba(255, 255, 255, 0.88)",
-                    borderpad=2,
+        placed = False
+
+        # Step 1: Try directly BELOW the horizontal line (no arrow)
+        for px0, px1, x_anchor in x_candidates:
+            by1 = val - adj_gap
+            by0 = by1 - box_h
+            if _box_is_clear(px0, px1, by0, by1, y_min, y_max, val):
+                x_pos = (
+                    px0
+                    if x_anchor == "left"
+                    else (px1 if x_anchor == "right" else 0.5 * (px0 + px1))
                 )
-            )
-            occupied.append((val - min_clearance, val))
-        elif clearance_above >= min_clearance:
-            annotations.append(
-                dict(
-                    text=label_text,
-                    xref="paper",
-                    x=0.01,
-                    xanchor="left",
-                    yref="y",
-                    y=val,
-                    yanchor="bottom",
-                    yshift=3,
-                    showarrow=False,
-                    font=base_font,
-                    bgcolor="rgba(255, 255, 255, 0.88)",
-                    borderpad=2,
+                annotations.append(
+                    dict(
+                        text=label_text,
+                        xref="paper",
+                        x=x_pos,
+                        xanchor=x_anchor,
+                        yref="y",
+                        y=val,
+                        yanchor="top",
+                        yshift=-3,
+                        showarrow=False,
+                        font=base_font,
+                        bgcolor="rgba(255, 255, 255, 0.88)",
+                        borderpad=2,
+                    )
                 )
-            )
-            occupied.append((val, val + min_clearance))
+                placed_boxes.append((px0, px1, by0, by1))
+                placed = True
+                break
+
+        if placed:
+            continue
+
+        # Step 2: Try directly ABOVE the horizontal line (no arrow)
+        for px0, px1, x_anchor in x_candidates:
+            by0 = val + adj_gap
+            by1 = by0 + box_h
+            if _box_is_clear(px0, px1, by0, by1, y_min, y_max, val):
+                x_pos = (
+                    px0
+                    if x_anchor == "left"
+                    else (px1 if x_anchor == "right" else 0.5 * (px0 + px1))
+                )
+                annotations.append(
+                    dict(
+                        text=label_text,
+                        xref="paper",
+                        x=x_pos,
+                        xanchor=x_anchor,
+                        yref="y",
+                        y=val,
+                        yanchor="bottom",
+                        yshift=3,
+                        showarrow=False,
+                        font=base_font,
+                        bgcolor="rgba(255, 255, 255, 0.88)",
+                        borderpad=2,
+                    )
+                )
+                placed_boxes.append((px0, px1, by0, by1))
+                placed = True
+                break
+
+        if placed:
+            continue
+
+        # Step 3: Both up and down overlap — relocate to nearest open whitespace with a connecting arrow
+        def _search_whitespace(
+            cur_y_min: float, cur_y_max: float
+        ) -> tuple[float, float, float, float, float, str] | None:
+            cur_span = max(cur_y_max - cur_y_min, 1.0)
+            cur_box_h = cur_span * (21.0 / plot_height_px)
+            step_y = cur_span * (4.0 / plot_height_px)
+            n_steps = int(cur_span / max(step_y, 1e-6)) + 2
+
+            found: tuple[float, float, float, float, float, str] | None = None
+            for x_rank, (px0, px1, x_anchor) in enumerate(x_candidates):
+                for s in range(1, n_steps + 1):
+                    for direction in (-1.0, 1.0):
+                        center_y = val + direction * s * step_y
+                        by0 = center_y - 0.5 * cur_box_h
+                        by1 = center_y + 0.5 * cur_box_h
+                        if _box_is_clear(px0, px1, by0, by1, cur_y_min, cur_y_max, val):
+                            v_dist = abs(center_y - val)
+                            score = v_dist + x_rank * (cur_span * 0.015)
+                            if found is None or score < found[0]:
+                                found = (score, px0, px1, by0, by1, x_anchor)
+                            break
+            return found
+
+        best_candidate = _search_whitespace(y_min, y_max)
+
+        if best_candidate is None:
+            for _ in range(4):
+                expand_step = max(y_max - y_min, 1.0) * 0.16
+                if val <= 0.5 * (y_min + y_max) and y_min > 0:
+                    y_min = max(0.0, y_min - expand_step)
+                else:
+                    y_max = y_max + expand_step
+                best_candidate = _search_whitespace(y_min, y_max)
+                if best_candidate is not None:
+                    break
+
+        if best_candidate is not None:
+            _, px0, px1, by0, by1, x_anchor = best_candidate
         else:
-            sorted_occ = sorted(occupied, key=lambda iv: iv[0])
-            merged: list[tuple[float, float]] = []
-            for lo, hi in sorted_occ:
-                if not merged or lo > merged[-1][1]:
-                    merged.append((lo, hi))
-                else:
-                    merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+            y_span = max(y_max - y_min, 1.0)
+            box_h = y_span * (21.0 / plot_height_px)
+            px0, px1, x_anchor = 0.01, min(0.99, 0.01 + box_w), "left"
+            by0 = y_max + y_span * 0.02
+            by1 = by0 + box_h
+            y_max = by1 + y_span * 0.05
 
-            gaps: list[tuple[float, float]] = []
-            cursor = y_min
-            for lo, hi in merged:
-                if lo > cursor:
-                    gaps.append((cursor, lo))
-                cursor = max(cursor, hi)
-            if y_max > cursor:
-                gaps.append((cursor, y_max))
+        text_center_y = 0.5 * (by0 + by1)
+        if x_anchor == "left":
+            box_anchor_paper_x = px0
+            tip_paper_x = min(px1 - 0.02, px0 + 0.04)
+        elif x_anchor == "right":
+            box_anchor_paper_x = px1
+            tip_paper_x = max(px0 + 0.02, px1 - 0.04)
+        else:
+            box_anchor_paper_x = 0.5 * (px0 + px1)
+            tip_paper_x = box_anchor_paper_x
 
-            tall_gaps = [g for g in gaps if (g[1] - g[0]) >= min_clearance]
-            if not tall_gaps:
-                if val <= (y_min + y_max) * 0.5 and y_min > 0:
-                    bottom_edge = merged[0][0] if merged else val
-                    y_min = max(0.0, bottom_edge - min_clearance * 1.35)
-                    gaps.insert(0, (y_min, bottom_edge))
-                else:
-                    top_edge = merged[-1][1] if merged else val
-                    y_max = top_edge + min_clearance * 1.35
-                    gaps.append((top_edge, y_max))
-                tall_gaps = [g for g in gaps if (g[1] - g[0]) >= min_clearance] or gaps
+        box_yanchor = "bottom" if text_center_y > val else "top"
+        box_edge_y = by0 if text_center_y > val else by1
 
-            def _gap_key(g: tuple[float, float]) -> tuple[float, int]:
-                g_lo, g_hi = g
-                if g_hi <= val:
-                    return (val - g_hi, 0)
-                if g_lo >= val:
-                    return (g_lo - val, 1)
-                return (0.0, 0)
-
-            best_lo, best_hi = min(tall_gaps, key=_gap_key)
-            if best_hi <= val:
-                text_y = best_hi - label_half_height
-            elif best_lo >= val:
-                text_y = best_lo + label_half_height
-            else:
-                text_y = val - label_half_height
-
-            annotations.append(
-                dict(
-                    text=label_text,
-                    xref="x",
-                    x=anchor_x,
-                    yref="y",
-                    y=val,
-                    axref="x",
-                    ax=anchor_x,
-                    ayref="y",
-                    ay=text_y,
-                    xanchor="left",
-                    yanchor="middle",
-                    showarrow=True,
-                    arrowhead=2,
-                    arrowsize=0.8,
-                    arrowwidth=1.3,
-                    arrowcolor=line_color,
-                    font=base_font,
-                    bgcolor="rgba(255, 255, 255, 0.92)",
-                    bordercolor="rgba(148, 163, 184, 0.65)",
-                    borderwidth=1,
-                    borderpad=2,
-                )
+        annotations.append(
+            dict(
+                text=label_text,
+                xref="x",
+                x=_paper_to_x(tip_paper_x),
+                yref="y",
+                y=val,
+                axref="x",
+                ax=_paper_to_x(box_anchor_paper_x),
+                ayref="y",
+                ay=box_edge_y,
+                xanchor=x_anchor,
+                yanchor=box_yanchor,
+                showarrow=True,
+                arrowhead=2,
+                arrowsize=0.9,
+                arrowwidth=1.4,
+                arrowcolor=line_color,
+                font=base_font,
+                bgcolor="rgba(255, 255, 255, 0.94)",
+                bordercolor=line_color,
+                borderwidth=1,
+                borderpad=3,
             )
-            occupied.append((text_y - label_half_height, text_y + label_half_height))
+        )
+        placed_boxes.append((px0, px1, by0, by1))
 
     return [y_min, y_max], annotations
 
@@ -2042,7 +2177,7 @@ def render_welcome_tab(
     tabs_control: ui.tabs,
     tab_targets: dict[str, ui.tab],
 ) -> None:
-    """Renders the Welcome tab with templated Motivation, clickable User Guide + Navigation, and Source Code."""
+    """Renders the Welcome tab with templated Purpose, clickable User Guide + Navigation, and Source Code."""
     subsequent_tabs: list[tuple[str, str]] = [
         (
             "Home/Rental Forecasts",
@@ -2080,11 +2215,82 @@ def render_welcome_tab(
             ).classes("text-sm text-slate-600")
 
         with ui.card().classes("w-full p-6"):
-            ui.label("Motivation").classes("text-xl font-bold text-slate-800 mb-2")
+            ui.label("Purpose").classes("text-xl font-bold text-slate-800 mb-2")
             ui.separator().classes("mb-3")
-            ui.label(
-                "Template: Add your project motivation, background, and objectives here."
-            ).classes("text-sm text-slate-600 leading-relaxed")
+
+            top_bullets: list[tuple[str, list[str]]] = [
+                (
+                    "Instead of covering a single home price, forecasts now cover four core housing segments: "
+                    "condo/co-op home prices, single-family home prices, single-family monthly rent, "
+                    "and multifamily monthly rent.",
+                    [
+                        "This broadens the tool's usefulness across all life stages, accommodating household "
+                        "structures ranging from single individuals (such as myself) to roommates to "
+                        "married families with dependents.",
+                        "Based on forecasts across the four major home/rental options and user-specified monthly budget parameters, the "
+                        "minimum pre-tax income needed to sustain a desired lifestyle after relocating can be estimated, giving job "
+                        "seekers and prospective movers a concrete income benchmark for salary negotiations "
+                        "and targeted job searches.",
+                    ],
+                ),
+                (
+                    "Enables users to conduct their own cost-benefit analysis by comparing a side-by-side "
+                    "snapshot of forecasted housing or rental costs alongside key quality-of-life metrics "
+                    "across four different cities.",
+                    [],
+                ),
+                (
+                    "Allows users to compare historical and forecasted housing prices across metropolitan "
+                    "areas alongside important quality-of-life metrics—including the Implicit Regional Price "
+                    "Deflator (IRPD), a Bureau of Economic Analysis index derived from Regional Price Parities "
+                    "and U.S. Personal Consumption Expenditures to compare regional price levels over time.",
+                    [],
+                ),
+                (
+                    "Helps users identify which predictor variables contributed most to the best-performing "
+                    "forecasting model for applicable cities.",
+                    [],
+                ),
+            ]
+
+            with ui.column().classes("w-full gap-3 text-sm text-slate-600 leading-relaxed"):
+                ui.label(
+                    "As a young professional currently renting and working in the Washington, D.C. "
+                    "metropolitan area, I know for certain that D.C. will not be my 'forever home.' "
+                    "Although I am privileged to have an excellent work environment and access to "
+                    "numerous remarkable places and activities—such as Shenandoah National Park and the "
+                    "Smithsonian museums—I have an innate desire for new, interesting experiences that shall be "
+                    "realized within the next decade."
+                )
+                ui.label(
+                    "I was born and raised in Virginia, attended the University of Virginia, and currently "
+                    "live and work on the Virginia side of the Washington, D.C. area. Virginia truly is a "
+                    "great state with excellent economic opportunities and an ideal location, and I have "
+                    "loved calling it home. Even so, after so many incredible experiences over the past "
+                    "decade—from road trips and vacations to one-off trips to Boston, Miami, Salt Lake City, "
+                    "Los Angeles, Rapid City, and many other cities—I know I need something new and that a "
+                    "change of pace is the right call for the long term. To that end, my initial purpose for "
+                    "this project was to forecast housing prices across metropolitan areas nationwide as a "
+                    "way to learn more about different U.S. cities, evaluating at least one city from every state."
+                )
+                ui.label(
+                    "While my initial purpose was certainly accomplished, I discovered several additional "
+                    "uses for this project during development:"
+                )
+
+                with ui.column().classes("w-full gap-2 pl-2"):
+                    for bullet_text, sub_bullets in top_bullets:
+                        with ui.column().classes("w-full gap-1.5"):
+                            with ui.row().classes("w-full items-start gap-2 no-wrap"):
+                                ui.label("•").classes("font-bold text-slate-700 select-none")
+                                ui.label(bullet_text).classes("flex-1")
+
+                            if sub_bullets:
+                                with ui.column().classes("w-full gap-1 pl-6"):
+                                    for sub_text in sub_bullets:
+                                        with ui.row().classes("w-full items-start gap-2 no-wrap"):
+                                            ui.label("◦").classes("font-semibold text-slate-500 select-none")
+                                            ui.label(sub_text).classes("flex-1")
 
         with ui.card().classes("w-full p-6"):
             ui.label("User Guide + Navigation").classes("text-xl font-bold text-slate-800 mb-2")
@@ -2871,4 +3077,9 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full p-4"):
 
 
 if __name__ in {"__main__", "__mp_main__"}:
-    ui.run(title="Housing Forecast Dashboard", port=8080, reload=True)
+    ui.run(
+        title="Housing Forecast Dashboard",
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", 8080)),
+        reload=os.environ.get("DEV_RELOAD", "false").lower() == "true",
+    )
