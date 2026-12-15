@@ -24,8 +24,8 @@ MODEL_TYPE_ORDER: list[str] = [
 
 PREDICTOR_CONSOLIDATION_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("PCE (Personal Consumption Expenditures)", ("pce",)),
-    ("Employment and Wages", ("qcew", "job openings", "employees", "employment", "unemployment")),
-    ("RPP (Regional Price Parities)", ("rpp",)),
+    ("Employment and Wages", ("qcew", "job openings", "employees", "employment", "unemployment", "real disposable personal income")),
+    ("RPP (Regional Price Parities)", ("rpp", "implicit regional price deflator")),
     ("Electricity (Sales + Prices)", ("electricity",)),
     ("Airport", ("airport",)),
     ("Traffic", ("auto", "commuter", "commuters", "street", "congestion", "travel time index", "fuel", "freeway", "miles", "gasoline")),
@@ -35,6 +35,7 @@ PREDICTOR_CONSOLIDATION_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("Taxes", ("taxes",)),
     ("GDP", ("gdp", "gross domestic product")),
     ("National Park Visits", ("total visits",)),
+    ("Consumer / Producer Price Indexes", ("price index", "copper", "lumber")),
 ]
 
 COMPILED_CONSOLIDATION_RULES: list[tuple[str, tuple[re.Pattern[str], ...]]] = [
@@ -711,7 +712,7 @@ class HousingRepository:
         with sqlite3.connect(self.housing_db) as housing_conn:
             metros_df = pd.read_sql_query(
                 """
-                SELECT city, state, state_full, region_id, population_fred
+                SELECT city, state, state_full, region_id, population_fred, area_fips_code
                 FROM metro_mappings
                 ORDER BY city ASC, state ASC
                 """,
@@ -725,6 +726,16 @@ class HousingRepository:
                        total_crime
                 FROM known_offenses
                 WHERE total_crime IS NOT NULL
+                """,
+                housing_conn,
+            )
+            irpd_df = pd.read_sql_query(
+                """
+                SELECT TRIM(CAST(msa_code AS TEXT)) AS msa_code,
+                       date,
+                       value
+                FROM irpd
+                WHERE value IS NOT NULL
                 """,
                 housing_conn,
             )
@@ -795,7 +806,7 @@ class HousingRepository:
                 forecast_lookup[(rid, dep_var, q_str)] = val
                 forecast_all_values.setdefault((dep_var, q_str), []).append(val)
 
-        # 2. Total Crime per 100,000 (only years with 4 complete quarters; population * 1,000)
+        # 2. Total Population & Total Crime per 100,000 (4 complete quarters; population * 1,000)
         pop_by_series_year: dict[tuple[str, int], float] = {}
         latest_pop_by_series: dict[str, float] = {}
         if not fred_pop_df.empty:
@@ -808,6 +819,29 @@ class HousingRepository:
                 val = float(row["value"])
                 pop_by_series_year[(s_code, yr)] = val
                 latest_pop_by_series[s_code] = val
+
+        pop_series_by_code: dict[str, list[tuple[int, float]]] = {}
+        for (s_code, yr), pop_thousands in sorted(pop_by_series_year.items()):
+            if pop_thousands is not None and pop_thousands > 0:
+                pop_series_by_code.setdefault(s_code, []).append(
+                    (yr, pop_thousands * 1000.0)
+                )
+
+        # 3. IRPD (Q1 annual values, U.S. 2017 = 100, including U.S. Index msa_code = '00000')
+        irpd_series_by_msa: dict[str, list[tuple[int, float]]] = {}
+        if not irpd_df.empty:
+            irpd_df["msa_clean"] = irpd_df["msa_code"].astype(str).str.strip().str.zfill(5)
+            irpd_df["dt"] = pd.to_datetime(irpd_df["date"])
+            irpd_df = irpd_df.sort_values("dt")
+            q1_irpd = irpd_df[irpd_df["dt"].dt.month == 1].copy()
+            q1_irpd["year"] = q1_irpd["dt"].dt.year
+            q1_irpd = q1_irpd.drop_duplicates(subset=["msa_clean", "year"], keep="last")
+            for msa_code, grp in q1_irpd.groupby("msa_clean"):
+                irpd_series_by_msa[str(msa_code)] = [
+                    (int(yr), float(val)) for yr, val in zip(grp["year"], grp["value"])
+                ]
+
+        us_irpd_series: list[tuple[int, float]] = irpd_series_by_msa.get("00000", [])
 
         crime_annual_by_city: dict[tuple[str, str], list[tuple[int, float]]] = {}
         if not ko_df.empty:
@@ -828,7 +862,7 @@ class HousingRepository:
                     (int(row["year"]), float(row["annual_total_crime"]))
                 )
 
-        # 3. Per-metro metrics from city_data.db + global all-metro min/max tracking
+        # 4. Per-metro metrics from city_data.db + global all-metro min/max tracking
         metro_metrics: dict[int, dict] = {}
         crime_latest_vals: list[float] = []
         rpp_latest_vals: list[float] = []
@@ -845,6 +879,14 @@ class HousingRepository:
                     if pd.notna(m_row["population_fred"])
                     else ""
                 )
+                area_fips = (
+                    str(m_row["area_fips_code"]).strip().zfill(5)
+                    if pd.notna(m_row["area_fips_code"]) and str(m_row["area_fips_code"]).strip()
+                    else ""
+                )
+
+                population_series = list(pop_series_by_code.get(pop_code, []))
+                irpd_series = list(irpd_series_by_msa.get(area_fips, []))
 
                 crime_rate_series: list[tuple[int, float]] = []
                 for yr, total_crimes in crime_annual_by_city.get((city_l, state_l), []):
@@ -924,6 +966,8 @@ class HousingRepository:
                     unemp_latest_vals.append(latest_unemp[1])
 
                 metro_metrics[rid] = {
+                    "population_series": population_series,
+                    "irpd_series": irpd_series,
                     "crime_latest": latest_crime,
                     "crime_series": crime_rate_series,
                     "rpp_latest": latest_rpp,
@@ -948,5 +992,6 @@ class HousingRepository:
                 "delay_hours": _min_max(delay_latest_vals),
                 "unemployment_pct": _min_max(unemp_latest_vals),
             },
+            "us_irpd_series": us_irpd_series,
             "metros": metro_metrics,
         }
