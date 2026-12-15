@@ -2525,32 +2525,55 @@ def render_affordability_analysis() -> None:
         # Bottom Methodology Write-Up
         with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
             ui.label("Methodology: Monthly Home Payment & Minimum Income Estimation").classes(
-                "text-sm font-bold text-slate-800 mb-1"
+                "text-sm font-bold text-slate-800 mb-2"
             )
-            ui.label(
-                "For home purchase series (Condo / Co-op and Single Family Homes), the Estimated Monthly Payment "
-                "combines four components derived from each quarter's forecasted home price (P): "
-                "(1) Monthly Principal & Interest on a 30-year (360-month) fixed-rate loan assuming a 20% down payment "
-                "(loan principal = 0.80 × P) using the latest Freddie Mac 30-Year Fixed Rate Mortgage Average "
-                "(MORTGAGE30US) divided by 12; "
-                "(2) Estimated Monthly Property Taxes, computed from the state-level 2025 effective property tax rate "
-                "(property_tax_rate_percent_2025 from state_mappings) applied to the forecasted home price and divided by 12; "
-                "(3) Monthly Maintenance & Utilities, estimated at 1.5% of the forecasted home price annually (0.015 × P / 12); and "
-                "(4) Monthly HOA Fees, using the user-specified Condo/Co-Op HOA fee for Condo / Co-op Home Prices and the "
-                "Single Family HOA fee for Single Family Home Prices. "
-                "For both home purchases and monthly rentals, Minimum After-Tax Income is calculated by adding user-specified "
-                "monthly Fixed Costs to the monthly housing payment (or forecasted monthly rent) and dividing by the remaining "
-                "after-tax budget share: 1 − (Retirement % + Everything Else %) / 100. "
-                "Estimated Minimum Pre-Tax Income is then solved numerically from annualized Minimum After-Tax Income (12×) "
-                "using 2026 Federal and State progressive income tax brackets and standard deductions for the selected metro's "
-                "state and filing status (Single or Married Filing Jointly), plus 2026 FICA employee payroll taxes "
-                "(6.2% Social Security up to the $184,500 per-earner wage cap, 1.45% base Medicare on all wages, and 0.9% "
-                "Additional Medicare above $200,000 Single or $250,000 Married Filing Jointly), excluding local municipal income taxes. "
-                "On the Estimated Minimum Pre-Tax Income chart, the horizontal dashed benchmark line displays the "
-                "single-wage estimated average annual pre-tax income (52 × average weekly wage) for the selected MSA, "
-                "computed from the most recent two quarters with valid employment levels and weekly wages in BLS QCEW "
-                "for Private Employers across all industries (industry_code = 10)."
-            ).classes("text-xs text-slate-600 leading-relaxed")
+            with ui.column().classes("w-full gap-2.5 text-xs text-slate-600 leading-relaxed"):
+                ui.label(
+                    "For home purchase series (Condo / Co-op and Single Family Homes), the Estimated Monthly Payment "
+                    "combines four components derived from each quarter's forecasted home price (P):"
+                )
+
+                with ui.column().classes("w-full gap-1.5 pl-4"):
+                    ui.label(
+                        "(1) Monthly Principal & Interest on a 30-year (360-month) fixed-rate loan assuming a 20% "
+                        "down payment (loan principal = 0.80 × P) using the latest Freddie Mac 30-Year Fixed Rate "
+                        "Mortgage Average (MORTGAGE30US) divided by 12."
+                    )
+                    ui.label(
+                        "(2) Estimated Monthly Property Taxes, computed from the state-level 2025 effective property "
+                        "tax rate (property_tax_rate_percent_2025 from state_mappings) applied to the forecasted home "
+                        "price and divided by 12."
+                    )
+                    ui.label(
+                        "(3) Monthly Maintenance & Utilities, estimated at 1.5% of the forecasted home price annually "
+                        "(0.015 × P / 12)."
+                    )
+                    ui.label(
+                        "(4) Monthly HOA Fees, using the user-specified Condo/Co-Op HOA fee for Condo / Co-op Home "
+                        "Prices and the Single Family HOA fee for Single Family Home Prices."
+                    )
+
+                ui.label(
+                    "For both home purchases and monthly rentals, Minimum After-Tax Income is calculated by adding "
+                    "user-specified monthly Fixed Costs to the monthly housing payment (or forecasted monthly rent) "
+                    "and dividing by the remaining after-tax budget share: 1 − (Retirement % + Everything Else %) / 100."
+                )
+
+                ui.label(
+                    "Estimated Minimum Pre-Tax Income is then solved numerically from annualized Minimum After-Tax "
+                    "Income (12×) using 2026 Federal and State progressive income tax brackets and standard deductions "
+                    "for the selected metro's state and filing status (Single or Married Filing Jointly), plus 2026 "
+                    "FICA employee payroll taxes (6.2% Social Security up to the $184,500 per-earner wage cap, 1.45% "
+                    "base Medicare on all wages, and 0.9% Additional Medicare above $200,000 Single or $250,000 Married "
+                    "Filing Jointly), excluding local municipal income taxes."
+                )
+
+                ui.label(
+                    "On the Estimated Minimum Pre-Tax Income chart, the horizontal dashed benchmark line displays the "
+                    "single-wage estimated average annual pre-tax income (52 × average weekly wage) for the selected "
+                    "MSA, computed from the most recent two quarters with valid employment levels and weekly wages in "
+                    "BLS QCEW for Private Employers across all industries (industry_code = 10)."
+                )
 
 
 @ui.refreshable
