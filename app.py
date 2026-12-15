@@ -48,6 +48,11 @@ COMPARE_VIEW_MODES: dict[str, str] = {
     "historical": "Historical Comparison",
 }
 
+FILING_STATUS_OPTIONS: dict[str, str] = {
+    "single": "Single",
+    "married_joint": "Married Filing Jointly",
+}
+
 DEFAULT_COMPARE_REGION_IDS: list[int] = [394404, 394514, 753899]
 DEFAULT_HISTORICAL_QUARTERS = 8  # 2 years (8 quarters) before the forecast
 
@@ -69,7 +74,7 @@ class AppState:
     retirement_contribution_pct: float = 15.0
     debt_repayment_amt: float = 1200.0
     everything_else_pct: float = 25.0
-    effective_tax_rate_pct: float = 30.0
+    filing_status: str = "single"
     condo_hoa_fee_amt: float = 500.0
     single_family_hoa_fee_amt: float = 0.0
 
@@ -842,29 +847,9 @@ def calculate_minimum_after_tax_income(
     return (monthly_housing_payment + fixed_costs) / remaining_share
 
 
-def calculate_minimum_pre_tax_income(
-    monthly_after_tax_income: float | None,
-    effective_tax_rate_pct: float,
-) -> float | None:
-    """Gross up monthly after-tax income by effective tax rate; returns None if tax rate >= 100%."""
-    if monthly_after_tax_income is None:
-        return None
-    net_keep_share = 1.0 - (effective_tax_rate_pct / 100.0)
-    if net_keep_share <= 0:
-        return None
-    return monthly_after_tax_income / net_keep_share
-
-
-def format_monthly_and_annual_income(monthly_income: float | None) -> str:
-    """Format monthly income alongside its annualized (12x) amount."""
-    if monthly_income is None:
-        return "N/A"
-    annual_income = monthly_income * 12.0
-    return f"${annual_income:,.2f}/yr (${monthly_income:,.2f}/mo)"
-
-
 def compute_affordability_series(
     region_id: int,
+    state_abbr: str,
     dependent_variable: str,
     annual_mortgage_rate_pct: float | None,
     annual_property_tax_pct: float | None,
@@ -881,6 +866,9 @@ def compute_affordability_series(
     is_home = dependent_variable in HOME_DEPENDENT_VARIABLES
     if is_home and (annual_mortgage_rate_pct is None or annual_property_tax_pct is None):
         return best_model, "Missing state property tax rate or MORTGAGE30US rate.", is_home, []
+
+    if repo.get_tax_schedule(state_abbr, state.filing_status) is None:
+        return best_model, f"Missing 2026 federal/state income tax schedule for {state_abbr}.", is_home, []
 
     if dependent_variable == "condo_co_op_home_price":
         monthly_hoa_fee = state.condo_hoa_fee_amt
@@ -912,10 +900,15 @@ def compute_affordability_series(
             retirement_pct=state.retirement_contribution_pct,
             everything_else_pct=state.everything_else_pct,
         )
-        min_pre_tax_monthly = calculate_minimum_pre_tax_income(
+        tax_est = repo.estimate_pre_tax_income(
             monthly_after_tax_income=min_after_tax_monthly,
-            effective_tax_rate_pct=state.effective_tax_rate_pct,
+            state=state_abbr,
+            filing_status=state.filing_status,
         )
+
+        min_pre_tax_monthly = tax_est["monthly_pre_tax_income"] if tax_est is not None else None
+        min_pre_tax_annual = tax_est["annual_pre_tax_income"] if tax_est is not None else None
+        effective_tax_rate_pct = tax_est["effective_tax_rate_pct"] if tax_est is not None else None
 
         records.append(
             {
@@ -930,10 +923,9 @@ def compute_affordability_series(
                 ),
                 "after_tax_str": format_monthly_and_annual_income(min_after_tax_monthly),
                 "min_pre_tax_monthly": min_pre_tax_monthly,
-                "min_pre_tax_annual": (
-                    min_pre_tax_monthly * 12.0 if min_pre_tax_monthly is not None else None
-                ),
+                "min_pre_tax_annual": min_pre_tax_annual,
                 "pre_tax_str": format_monthly_and_annual_income(min_pre_tax_monthly),
+                "effective_tax_rate_pct": effective_tax_rate_pct,
             }
         )
 
@@ -942,6 +934,7 @@ def compute_affordability_series(
 
 def build_affordability_income_figure(
     region_id: int,
+    state_abbr: str,
     income_type: str,
     annual_mortgage_rate_pct: float | None,
     annual_property_tax_pct: float | None,
@@ -962,6 +955,7 @@ def build_affordability_income_figure(
     for dep_var, var_label in VARIABLE_OPTIONS.items():
         best_model, status_msg, _, records = compute_affordability_series(
             region_id=region_id,
+            state_abbr=state_abbr,
             dependent_variable=dep_var,
             annual_mortgage_rate_pct=annual_mortgage_rate_pct,
             annual_property_tax_pct=annual_property_tax_pct,
@@ -992,6 +986,10 @@ def build_affordability_income_figure(
                 hover_lines.append(f"Estimated Monthly Payment: {r['payment_str']}")
             hover_lines.append(f"Minimum After-Tax Income: {r['after_tax_str']}")
             hover_lines.append(f"Estimated Minimum Pre-Tax Income: {r['pre_tax_str']}")
+            if r["effective_tax_rate_pct"] is not None:
+                hover_lines.append(
+                    f"Implied Effective Income Tax Rate: {r['effective_tax_rate_pct']:.2f}%"
+                )
 
             x_vals.append(q_label)
             y_vals.append(y_val)
@@ -1055,6 +1053,7 @@ def build_affordability_income_figure(
 
 def build_affordability_table_data(
     region_id: int,
+    state_abbr: str,
     dependent_variable: str,
     annual_mortgage_rate_pct: float | None,
     annual_property_tax_pct: float | None,
@@ -1063,6 +1062,7 @@ def build_affordability_table_data(
     var_label = VARIABLE_OPTIONS.get(dependent_variable, dependent_variable)
     best_model, status_msg, is_home, records = compute_affordability_series(
         region_id=region_id,
+        state_abbr=state_abbr,
         dependent_variable=dependent_variable,
         annual_mortgage_rate_pct=annual_mortgage_rate_pct,
         annual_property_tax_pct=annual_property_tax_pct,
@@ -1109,6 +1109,15 @@ def build_affordability_table_data(
         else [forecast_row, after_tax_row, pre_tax_row]
     )
     return best_model, None, columns, rows
+
+
+def format_monthly_and_annual_income(monthly_income: float | None) -> str:
+    """Format monthly income alongside its annualized (12x) amount."""
+    if monthly_income is None:
+        return "N/A"
+    annual_income = monthly_income * 12.0
+    return f"${annual_income:,.2f}/yr (${monthly_income:,.2f}/mo)"
+
 
 def build_insufficient_data_figure(obs_count: int, city_label: str, var_label: str) -> go.Figure:
     """Render an empty figure displaying the exact insufficient data message."""
@@ -2136,11 +2145,13 @@ def render_affordability_analysis() -> None:
 
     tax_info = repo.get_state_property_tax(state_abbr)
     mortgage_info = repo.get_latest_mortgage_rate()
+    income_tax_schedule = repo.get_tax_schedule(state_abbr, state.filing_status)
 
     tax_rate_pct = tax_info["property_tax_rate_percent_2025"] if tax_info else None
     tax_city = tax_info["property_tax_city"] if tax_info else None
     mortgage_rate_pct = mortgage_info["rate_percent"] if mortgage_info else None
     mortgage_date = mortgage_info["date"] if mortgage_info else None
+    filing_label = FILING_STATUS_OPTIONS.get(state.filing_status, state.filing_status)
 
     remaining_income_pct = 100.0 - (
         state.retirement_contribution_pct + state.everything_else_pct
@@ -2167,12 +2178,20 @@ def render_affordability_analysis() -> None:
                     "text-xs font-semibold text-blue-700"
                 )
 
+            tax_summary_str = (
+                f"Filing Status: {filing_label} (2026 Federal Std. Ded.: "
+                f"${income_tax_schedule['fed_standard_deduction']:,.0f}, "
+                f"{state_abbr} Std. Ded.: ${income_tax_schedule['state_standard_deduction']:,.0f})"
+                if income_tax_schedule is not None
+                else f"Filing Status: {filing_label} (Tax Tables Not Loaded)"
+            )
+
             ui.label(
                 f"Active Monthly Budget Parameters — Fixed Costs: ${state.debt_repayment_amt:,.2f}/mo  |  "
                 f"Roth Retirement / Savings: {state.retirement_contribution_pct:.1f}%  |  "
                 f"Everything Else: {state.everything_else_pct:.1f}%  |  "
                 f"Available Housing + Fixed-Cost Share: {remaining_income_pct:.1f}%  |  "
-                f"Effective Tax Rate: {state.effective_tax_rate_pct:.1f}%  |  "
+                f"{tax_summary_str}  |  "
                 f"Condo/Co-Op HOA: ${state.condo_hoa_fee_amt:,.2f}/mo  |  "
                 f"Single Family HOA: ${state.single_family_hoa_fee_amt:,.2f}/mo"
             ).classes("text-xs text-slate-600 mt-1")
@@ -2203,15 +2222,6 @@ def render_affordability_analysis() -> None:
                         "leaving no remaining after-tax income share for housing and fixed costs."
                     ).classes("text-xs font-medium text-red-800")
 
-            if state.effective_tax_rate_pct >= 100:
-                with ui.card().classes(
-                    "w-full bg-red-50 border border-red-200 shadow-none px-3 py-2 mt-2"
-                ):
-                    ui.label(
-                        "Warning: Effective Tax Rate (%) is 100% or greater, so Estimated Minimum Pre-Tax Income "
-                        "cannot be computed."
-                    ).classes("text-xs font-medium text-red-800")
-
         # Income Trajectory Line Chart Card
         with ui.card().classes("w-full p-4"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-4 mb-2"):
@@ -2233,6 +2243,7 @@ def render_affordability_analysis() -> None:
 
             income_fig = build_affordability_income_figure(
                 region_id=state.region_id,
+                state_abbr=state_abbr,
                 income_type=state.affordability_income_type,
                 annual_mortgage_rate_pct=mortgage_rate_pct,
                 annual_property_tax_pct=tax_rate_pct,
@@ -2243,6 +2254,7 @@ def render_affordability_analysis() -> None:
         for dep_var, var_label in VARIABLE_OPTIONS.items():
             best_model, status_msg, columns, rows = build_affordability_table_data(
                 region_id=state.region_id,
+                state_abbr=state_abbr,
                 dependent_variable=dep_var,
                 annual_mortgage_rate_pct=mortgage_rate_pct,
                 annual_property_tax_pct=tax_rate_pct,
@@ -2283,8 +2295,9 @@ def render_affordability_analysis() -> None:
                 "For both home purchases and monthly rentals, Minimum After-Tax Income is calculated by adding user-specified "
                 "monthly Fixed Costs to the monthly housing payment (or forecasted monthly rent) and dividing by the remaining "
                 "after-tax budget share: 1 − (Retirement % + Everything Else %) / 100. "
-                "Estimated Minimum Pre-Tax Income is then derived by dividing Minimum After-Tax Income by "
-                "1 − (Effective Tax Rate % / 100), and both monthly and annualized (12×) figures are displayed."
+                "Estimated Minimum Pre-Tax Income is then solved numerically from annualized Minimum After-Tax Income (12×) "
+                "using 2026 Federal and State progressive income tax brackets and standard deductions for the selected metro's "
+                "state and filing status (Single or Married Filing Jointly), excluding FICA payroll and local municipal taxes."
             ).classes("text-xs text-slate-600 leading-relaxed")
 
 
@@ -2436,22 +2449,19 @@ with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0")
         on_change=on_other_change,
     ).classes("w-full")
 
-    def on_effective_tax_change(e) -> None:
-        state.effective_tax_rate_pct = float(e.value or 0.0)
-        refresh_all_outputs()
+    def on_filing_status_change(e) -> None:
+        if e.value is not None:
+            state.filing_status = str(e.value)
+            refresh_all_outputs()
 
     ui.separator().classes("my-2")
     ui.label("Additional Monthly Parameters").classes("text-sm font-semibold text-slate-700 mt-2")
 
-    ui.number(
-        label="Effective Tax Rate",
-        value=state.effective_tax_rate_pct,
-        min=0,
-        max=100,
-        step=0.5,
-        suffix="%",
-        format="%.1f",
-        on_change=on_effective_tax_change,
+    ui.select(
+        options=FILING_STATUS_OPTIONS,
+        value=state.filing_status,
+        label="Filing Status",
+        on_change=on_filing_status_change,
     ).classes("w-full")
 
     def on_condo_hoa_change(e) -> None:

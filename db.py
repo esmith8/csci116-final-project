@@ -48,6 +48,91 @@ COMPILED_CONSOLIDATION_RULES: list[tuple[str, tuple[re.Pattern[str], ...]]] = [
 
 ARMA_COEFF_PATTERN = re.compile(r"(?:sma|ma|sar|ar)\d+", re.IGNORECASE)
 
+# --- Add near top of db.py alongside existing constants ---
+ALLOWED_FILING_STATUSES: set[str] = {"single", "married_joint"}
+
+
+def compute_progressive_tax(
+    taxable_income: float,
+    brackets: list[tuple[float, float | None, float]],
+) -> float:
+    """Compute progressive tax across ordered (bracket_min, bracket_max, decimal_rate) tiers."""
+    if taxable_income <= 0.0:
+        return 0.0
+    total_tax = 0.0
+    for b_min, b_max, rate in brackets:
+        if taxable_income <= b_min:
+            break
+        upper = taxable_income if b_max is None else min(taxable_income, b_max)
+        if upper > b_min:
+            total_tax += (upper - b_min) * rate
+    return total_tax
+
+
+def calculate_annual_after_tax_income(
+    annual_pre_tax_income: float,
+    fed_std_deduction: float,
+    fed_brackets: list[tuple[float, float | None, float]],
+    state_std_deduction: float,
+    state_brackets: list[tuple[float, float | None, float]],
+) -> tuple[float, float, float]:
+    """Return (annual_after_tax_income, annual_federal_tax, annual_state_tax)."""
+    if annual_pre_tax_income <= 0.0:
+        return 0.0, 0.0, 0.0
+    fed_taxable = max(0.0, annual_pre_tax_income - fed_std_deduction)
+    state_taxable = max(0.0, annual_pre_tax_income - state_std_deduction)
+    fed_tax = compute_progressive_tax(fed_taxable, fed_brackets)
+    state_tax = compute_progressive_tax(state_taxable, state_brackets)
+    after_tax = annual_pre_tax_income - fed_tax - state_tax
+    return after_tax, fed_tax, state_tax
+
+
+def estimate_annual_pre_tax_income(
+    target_annual_after_tax_income: float,
+    fed_std_deduction: float,
+    fed_brackets: list[tuple[float, float | None, float]],
+    state_std_deduction: float,
+    state_brackets: list[tuple[float, float | None, float]],
+    tol: float = 1e-6,
+) -> float:
+    """Solve A(G) = target_annual_after_tax_income for annual pre-tax gross income G."""
+    if target_annual_after_tax_income <= 0.0:
+        return 0.0
+
+    max_fed_rate = max((r for _, _, r in fed_brackets), default=0.37)
+    max_state_rate = max((r for _, _, r in state_brackets), default=0.0)
+    min_keep_share = max(0.05, 1.0 - (max_fed_rate + max_state_rate))
+
+    low = float(target_annual_after_tax_income)
+    high = (
+        float(target_annual_after_tax_income) / min_keep_share
+        + fed_std_deduction
+        + state_std_deduction
+        + 1000.0
+    )
+
+    while (
+        calculate_annual_after_tax_income(
+            high, fed_std_deduction, fed_brackets, state_std_deduction, state_brackets
+        )[0]
+        < target_annual_after_tax_income
+    ):
+        high *= 2.0
+
+    for _ in range(80):
+        mid = 0.5 * (low + high)
+        after_tax_mid, _, _ = calculate_annual_after_tax_income(
+            mid, fed_std_deduction, fed_brackets, state_std_deduction, state_brackets
+        )
+        if abs(after_tax_mid - target_annual_after_tax_income) <= tol:
+            return mid
+        if after_tax_mid < target_annual_after_tax_income:
+            low = mid
+        else:
+            high = mid
+
+    return 0.5 * (low + high)
+
 
 def load_config(config_path: str = "config_template.toml") -> dict:
     with open(Path(config_path), "rb") as f:
@@ -136,6 +221,7 @@ class HousingRepository:
         self.city_db: str = cfg["DATABASE"]["city_database_path"]
         self.predictions_db: str = cfg["DATABASE"]["prediction_database_path"]
         self._fred_lookup: dict[str, str] | None = None
+        self._tax_cache: dict | None = None
 
     def get_fred_lookup(self) -> dict[str, str]:
         """Load and cache fred_code -> title mappings from fred_info in housing_data.db."""
@@ -296,6 +382,162 @@ class HousingRepository:
             "state": str(row[0]),
             "property_tax_city": str(row[1]),
             "property_tax_rate_percent_2025": float(row[2]),
+        }
+    
+    def _load_tax_tables(self) -> dict | None:
+        """Load and cache federal and state income tax brackets and standard deductions."""
+        if self._tax_cache is not None:
+            return self._tax_cache
+
+        try:
+            with sqlite3.connect(self.housing_db) as conn:
+                fed_br_df = pd.read_sql_query(
+                    """
+                    SELECT filing_status, bracket_order, rate, bracket_min, bracket_max
+                    FROM federal_income_tax_brackets
+                    ORDER BY filing_status ASC, bracket_order ASC
+                    """,
+                    conn,
+                )
+                fed_ded_df = pd.read_sql_query(
+                    """
+                    SELECT filing_status, standard_deduction
+                    FROM federal_standard_deductions
+                    """,
+                    conn,
+                )
+                st_br_df = pd.read_sql_query(
+                    """
+                    SELECT UPPER(TRIM(state)) AS state, filing_status, bracket_order,
+                           rate, bracket_min, bracket_max
+                    FROM state_income_tax_brackets
+                    ORDER BY state ASC, filing_status ASC, bracket_order ASC
+                    """,
+                    conn,
+                )
+                st_ded_df = pd.read_sql_query(
+                    """
+                    SELECT UPPER(TRIM(state)) AS state, state_full, filing_status,
+                           tax_type, standard_deduction
+                    FROM state_income_tax_deductions
+                    """,
+                    conn,
+                )
+        except Exception:
+            return None
+
+        def _to_tiers(df: pd.DataFrame) -> list[tuple[float, float | None, float]]:
+            return [
+                (
+                    float(r["bracket_min"]),
+                    None if pd.isna(r["bracket_max"]) else float(r["bracket_max"]),
+                    float(r["rate"]),
+                )
+                for _, r in df.iterrows()
+            ]
+
+        fed_brackets: dict[str, list[tuple[float, float | None, float]]] = {}
+        for fs, grp in fed_br_df.groupby("filing_status"):
+            fed_brackets[str(fs)] = _to_tiers(grp)
+
+        fed_deductions: dict[str, float] = dict(
+            zip(
+                fed_ded_df["filing_status"].astype(str),
+                fed_ded_df["standard_deduction"].astype(float),
+            )
+        )
+
+        state_brackets: dict[tuple[str, str], list[tuple[float, float | None, float]]] = {}
+        for (st, fs), grp in st_br_df.groupby(["state", "filing_status"]):
+            state_brackets[(str(st), str(fs))] = _to_tiers(grp)
+
+        state_deductions: dict[tuple[str, str], dict] = {}
+        for _, r in st_ded_df.iterrows():
+            state_deductions[(str(r["state"]), str(r["filing_status"]))] = {
+                "state_full": str(r["state_full"]),
+                "tax_type": str(r["tax_type"]),
+                "standard_deduction": float(r["standard_deduction"]),
+            }
+
+        self._tax_cache = {
+            "fed_brackets": fed_brackets,
+            "fed_deductions": fed_deductions,
+            "state_brackets": state_brackets,
+            "state_deductions": state_deductions,
+        }
+        return self._tax_cache
+
+    def get_tax_schedule(self, state: str, filing_status: str = "single") -> dict | None:
+        """Return combined 2026 federal and state tax parameters for (state, filing_status)."""
+        fs = str(filing_status).strip().lower()
+        if fs not in ALLOWED_FILING_STATUSES:
+            raise ValueError(f"Unsupported filing_status: {filing_status}")
+
+        st = str(state).strip().upper()
+        cache = self._load_tax_tables()
+        if cache is None:
+            return None
+
+        fed_tiers = cache["fed_brackets"].get(fs)
+        fed_ded = cache["fed_deductions"].get(fs)
+        state_tiers = cache["state_brackets"].get((st, fs))
+        state_meta = cache["state_deductions"].get((st, fs))
+
+        if fed_tiers is None or fed_ded is None or state_tiers is None or state_meta is None:
+            return None
+
+        return {
+            "state": st,
+            "state_full": state_meta["state_full"],
+            "filing_status": fs,
+            "tax_type": state_meta["tax_type"],
+            "fed_standard_deduction": float(fed_ded),
+            "fed_brackets": fed_tiers,
+            "state_standard_deduction": float(state_meta["standard_deduction"]),
+            "state_brackets": state_tiers,
+        }
+
+    def estimate_pre_tax_income(
+        self,
+        monthly_after_tax_income: float | None,
+        state: str,
+        filing_status: str = "single",
+    ) -> dict | None:
+        """Estimate required pre-tax income from monthly after-tax income, state, and filing status."""
+        if monthly_after_tax_income is None:
+            return None
+
+        schedule = self.get_tax_schedule(state=state, filing_status=filing_status)
+        if schedule is None:
+            return None
+
+        annual_after_tax = float(monthly_after_tax_income) * 12.0
+        annual_pre_tax = estimate_annual_pre_tax_income(
+            target_annual_after_tax_income=annual_after_tax,
+            fed_std_deduction=schedule["fed_standard_deduction"],
+            fed_brackets=schedule["fed_brackets"],
+            state_std_deduction=schedule["state_standard_deduction"],
+            state_brackets=schedule["state_brackets"],
+        )
+        _, annual_fed_tax, annual_state_tax = calculate_annual_after_tax_income(
+            annual_pre_tax_income=annual_pre_tax,
+            fed_std_deduction=schedule["fed_standard_deduction"],
+            fed_brackets=schedule["fed_brackets"],
+            state_std_deduction=schedule["state_standard_deduction"],
+            state_brackets=schedule["state_brackets"],
+        )
+        effective_tax_rate_pct = (
+            ((annual_fed_tax + annual_state_tax) / annual_pre_tax) * 100.0
+            if annual_pre_tax > 0.0
+            else 0.0
+        )
+
+        return {
+            "monthly_pre_tax_income": annual_pre_tax / 12.0,
+            "annual_pre_tax_income": annual_pre_tax,
+            "annual_federal_tax": annual_fed_tax,
+            "annual_state_tax": annual_state_tax,
+            "effective_tax_rate_pct": effective_tax_rate_pct,
         }
 
     def get_latest_mortgage_rate(self) -> dict | None:
