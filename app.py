@@ -931,6 +931,167 @@ def compute_affordability_series(
 
     return best_model, None, is_home, records
 
+def compute_dashed_line_annotation(
+    qcew_annual: float,
+    series_y_values: list[list[float]],
+    ordered_quarters: list[str],
+    label_text: str,
+    chart_height_px: int = 430,
+) -> tuple[list[float], dict]:
+    """
+    Compute y-axis bounds [y_min, y_max] and a Plotly annotation config for the horizontal
+    dashed benchmark line at y = qcew_annual.
+
+    Placement priority:
+    1. Directly below the dashed line (no connector line) when clearance below is sufficient.
+    2. Directly above the dashed line (no connector line) if below is crowded but above is clear.
+    3. Nearest open vertical whitespace band (preferring below on ties) with a vertical leader
+       line connecting the text box to the dashed line when sandwiched between other series.
+    """
+    all_y = [y for ys in series_y_values for y in ys if y is not None] + [qcew_annual]
+    raw_min = min(all_y)
+    raw_max = max(all_y)
+    raw_span = max(raw_max - raw_min, qcew_annual * 0.15, 5000.0)
+
+    # Extra bottom padding ensures labels beneath the lowest line never clip
+    y_min = max(0.0, raw_min - raw_span * 0.20)
+    y_max = raw_max + raw_span * 0.14
+    y_span = max(y_max - y_min, 1.0)
+
+    plot_area_px = max(chart_height_px - 125, 180)
+    min_clearance = y_span * (28.0 / plot_area_px)
+
+    other_y = sorted(y for ys in series_y_values for y in ys if y is not None)
+    below_candidates = [y for y in other_y if y < qcew_annual]
+    above_candidates = [y for y in other_y if y > qcew_annual]
+    overlapping_candidates = [
+        y for y in other_y if abs(y - qcew_annual) <= y_span * 0.005
+    ]
+
+    nearest_below = max(below_candidates) if below_candidates else y_min
+    nearest_above = min(above_candidates) if above_candidates else y_max
+
+    clearance_below = 0.0 if overlapping_candidates else (qcew_annual - nearest_below)
+    clearance_above = 0.0 if overlapping_candidates else (nearest_above - qcew_annual)
+
+    base_font = dict(size=11, color="#1e293b")
+
+    # 1. Preferred: Directly underneath the dashed line (no connector line needed)
+    if clearance_below >= min_clearance:
+        return [y_min, y_max], dict(
+            text=label_text,
+            xref="paper",
+            x=0.01,
+            xanchor="left",
+            yref="y",
+            y=qcew_annual,
+            yanchor="top",
+            yshift=-4,
+            showarrow=False,
+            font=base_font,
+            bgcolor="rgba(255, 255, 255, 0.85)",
+            borderpad=2,
+        )
+
+    # 2. Fallback when only below is obstructed: Directly above the dashed line
+    if clearance_above >= min_clearance:
+        return [y_min, y_max], dict(
+            text=label_text,
+            xref="paper",
+            x=0.01,
+            xanchor="left",
+            yref="y",
+            y=qcew_annual,
+            yanchor="bottom",
+            yshift=4,
+            showarrow=False,
+            font=base_font,
+            bgcolor="rgba(255, 255, 255, 0.85)",
+            borderpad=2,
+        )
+
+    # 3. Sandwiched between lines above and below: Locate nearest open whitespace band
+    occupied: list[tuple[float, float]] = []
+    line_half_pad = y_span * (10.0 / plot_area_px)
+    for ys in series_y_values:
+        valid = [y for y in ys if y is not None]
+        if valid:
+            occupied.append((min(valid) - line_half_pad, max(valid) + line_half_pad))
+    occupied.sort(key=lambda iv: iv[0])
+
+    merged: list[tuple[float, float]] = []
+    for low, high in occupied:
+        if not merged or low > merged[-1][1]:
+            merged.append((low, high))
+        else:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], high))
+
+    gaps: list[tuple[float, float]] = []
+    cursor = y_min
+    for low, high in merged:
+        if low > cursor:
+            gaps.append((cursor, low))
+        cursor = max(cursor, high)
+    if y_max > cursor:
+        gaps.append((cursor, y_max))
+
+    tall_gaps = [g for g in gaps if (g[1] - g[0]) >= min_clearance]
+    if not tall_gaps:
+        if qcew_annual <= (y_min + y_max) * 0.5 and y_min > 0:
+            bottom_edge = merged[0][0] if merged else qcew_annual
+            y_min = max(0.0, bottom_edge - min_clearance * 1.35)
+            gaps.insert(0, (y_min, bottom_edge))
+        else:
+            top_edge = merged[-1][1] if merged else qcew_annual
+            y_max = top_edge + min_clearance * 1.35
+            gaps.append((top_edge, y_max))
+        tall_gaps = [g for g in gaps if (g[1] - g[0]) >= min_clearance] or gaps
+
+    def gap_sort_key(g: tuple[float, float]) -> tuple[float, int]:
+        g_low, g_high = g
+        g_mid = 0.5 * (g_low + g_high)
+        if g_high <= qcew_annual:
+            return (qcew_annual - g_high, 0)  # Prefer below on ties
+        if g_low >= qcew_annual:
+            return (g_low - qcew_annual, 1)
+        return (0.0, 0 if g_mid <= qcew_annual else 1)
+
+    best_low, best_high = min(tall_gaps, key=gap_sort_key)
+
+    if best_high <= qcew_annual:
+        text_y = best_high - min_clearance * 0.45
+    elif best_low >= qcew_annual:
+        text_y = best_low + min_clearance * 0.45
+    else:
+        text_y = qcew_annual - min_clearance * 0.5
+
+    # Anchor slightly past the first category tick (x=0.12) so the vertical leader
+    # line connects cleanly to the dashed line without crossing the Q1 point marker
+    anchor_x = 0.12 if len(ordered_quarters) > 1 else 0
+
+    return [y_min, y_max], dict(
+        text=label_text,
+        xref="x",
+        x=anchor_x,
+        yref="y",
+        y=qcew_annual,
+        axref="x",
+        ax=anchor_x,
+        ayref="y",
+        ay=text_y,
+        xanchor="left",
+        yanchor="middle",
+        showarrow=True,
+        arrowhead=2,
+        arrowsize=0.85,
+        arrowwidth=1.4,
+        arrowcolor="#334155",
+        font=base_font,
+        bgcolor="rgba(255, 255, 255, 0.92)",
+        bordercolor="rgba(148, 163, 184, 0.65)",
+        borderwidth=1,
+        borderpad=3,
+    )
 
 def build_affordability_income_figure(
     region_id: int,
@@ -948,8 +1109,16 @@ def build_affordability_income_figure(
         "min_pre_tax_annual" if income_type == "pre_tax" else "min_after_tax_annual"
     )
 
+    qcew_income_info = (
+        repo.get_qcew_estimated_annual_income(region_id)
+        if income_type == "pre_tax"
+        else None
+    )
+
     fig = go.Figure()
     ordered_quarters: list[str] = []
+    all_plotted_y: list[float] = []
+    series_y_values: list[list[float]] = []
     has_plotted_points = False
 
     for dep_var, var_label in VARIABLE_OPTIONS.items():
@@ -966,6 +1135,7 @@ def build_affordability_income_figure(
         horizon_records = records[:4]
         x_vals: list[str] = []
         y_vals: list[float | None] = []
+        valid_series_y: list[float] = []
         hover_texts: list[str] = []
 
         for r in horizon_records:
@@ -976,6 +1146,9 @@ def build_affordability_income_figure(
             y_val = r[annual_key]
             if y_val is not None:
                 has_plotted_points = True
+                f_val = float(y_val)
+                all_plotted_y.append(f_val)
+                valid_series_y.append(f_val)
 
             hover_lines = [
                 f"<b>{var_label}</b> ({q_label})",
@@ -988,12 +1161,15 @@ def build_affordability_income_figure(
             hover_lines.append(f"Estimated Minimum Pre-Tax Income: {r['pre_tax_str']}")
             if r["effective_tax_rate_pct"] is not None:
                 hover_lines.append(
-                    f"Implied Effective Income Tax Rate: {r['effective_tax_rate_pct']:.2f}%"
+                    f"Implied Effective Total Tax Rate (Fed + State + FICA): {r['effective_tax_rate_pct']:.2f}%"
                 )
 
             x_vals.append(q_label)
             y_vals.append(y_val)
             hover_texts.append("<br>".join(hover_lines))
+
+        if valid_series_y:
+            series_y_values.append(valid_series_y)
 
         color = VARIABLE_COLORS.get(dep_var, "#2563eb")
         fig.add_trace(
@@ -1029,8 +1205,77 @@ def build_affordability_income_figure(
         )
         return empty_fig
 
+    chart_title = f"{income_label} Across Housing & Rental Types (Next 4 Quarters) — {city_label}"
+    y_min = min(all_plotted_y)
+    y_max = max(all_plotted_y)
+    y_pad = max((y_max - y_min) * 0.14, y_max * 0.08, 2500.0)
+    y_axis_range = [max(0.0, y_min - y_pad), y_max + y_pad]
+
+    # Add horizontal dashed reference line for single-wage MSA QCEW pre-tax income
+    if income_type == "pre_tax" and qcew_income_info is not None:
+        qcew_annual = float(qcew_income_info["annual_pre_tax_income"])
+        qcew_wkly = float(qcew_income_info["avg_weekly_wage"])
+        q_label_str = str(qcew_income_info["quarters_label"])
+        msa_code = str(qcew_income_info["qcew_msa_code"])
+        weight_note = (
+            "employment-weighted"
+            if qcew_income_info["is_employment_weighted"]
+            else "unweighted; employment suppressed"
+        )
+
+        legend_name = (
+            f"Est. Avg. Annual Pre-Tax Income (Single Wage: ${qcew_annual:,.0f}/yr)"
+        )
+        hover_detail = (
+            f"<b>Estimated Average Annual Pre-Tax Income (Single Wage)</b><br>"
+            f"MSA: {city_label} ({msa_code})<br>"
+            f"Annual Pre-Tax Income (52 × Avg. Weekly Wage): ${qcew_annual:,.2f}/yr<br>"
+            f"Avg. Weekly Wage: ${qcew_wkly:,.2f}/wk ({weight_note})<br>"
+            f"Basis: {q_label_str} — QCEW Private Employers, All Industries"
+        )
+
+        fig.add_trace(
+            go.Scatter(
+                x=ordered_quarters,
+                y=[qcew_annual] * len(ordered_quarters),
+                mode="lines",
+                name=legend_name,
+                line=dict(color="#1e293b", width=2.5, dash="dash"),
+                hovertext=[hover_detail] * len(ordered_quarters),
+                hovertemplate="%{hovertext}<extra></extra>",
+            )
+        )
+
+        fig.add_hline(
+            y=qcew_annual,
+            line_width=2.0,
+            line_dash="dash",
+            line_color="#1e293b",
+        )
+
+        dashed_label = (
+            f"Single-Wage Est. Avg. Pre-Tax Income: ${qcew_annual:,.0f}/yr "
+            f"({q_label_str} QCEW Private Employers, All Industries — {city_label})"
+        )
+        y_axis_range, annotation_cfg = compute_dashed_line_annotation(
+            qcew_annual=qcew_annual,
+            series_y_values=series_y_values,
+            ordered_quarters=ordered_quarters,
+            label_text=dashed_label,
+            chart_height_px=430,
+        )
+        fig.add_annotation(**annotation_cfg)
+
+        chart_title = (
+            f"{chart_title}<br>"
+            f"<span style='font-size: 12px; color: #475569;'>"
+            f"Dashed Line: ${qcew_annual:,.2f}/yr (${qcew_wkly:,.2f}/wk × 52) single-wage benchmark from "
+            f"{q_label_str} QCEW Private Employers (All Industries) for {city_label} ({msa_code})"
+            f"</span>"
+        )
+
     fig.update_layout(
-        title=f"{income_label} Across Housing & Rental Types (Next 4 Quarters) — {city_label}",
+        title=chart_title,
         template="plotly_white",
         xaxis=dict(
             title="Quarter",
@@ -1040,13 +1285,14 @@ def build_affordability_income_figure(
         ),
         yaxis=dict(
             title=f"Annual {income_label} ($/yr)",
+            range=y_axis_range,
             tickprefix="$",
             tickformat=",.0f",
         ),
         hovermode="closest",
         hoverdistance=30,
-        legend_title_text="Housing / Rental Series",
-        margin=dict(l=60, r=25, t=60, b=45),
+        legend_title_text="Housing / Rental Series & MSA Wage Benchmark",
+        margin=dict(l=60, r=25, t=78 if income_type == "pre_tax" else 60, b=45),
     )
     return fig
 
@@ -2297,7 +2543,13 @@ def render_affordability_analysis() -> None:
                 "after-tax budget share: 1 − (Retirement % + Everything Else %) / 100. "
                 "Estimated Minimum Pre-Tax Income is then solved numerically from annualized Minimum After-Tax Income (12×) "
                 "using 2026 Federal and State progressive income tax brackets and standard deductions for the selected metro's "
-                "state and filing status (Single or Married Filing Jointly), excluding FICA payroll and local municipal taxes."
+                "state and filing status (Single or Married Filing Jointly), plus 2026 FICA employee payroll taxes "
+                "(6.2% Social Security up to the $184,500 per-earner wage cap, 1.45% base Medicare on all wages, and 0.9% "
+                "Additional Medicare above $200,000 Single or $250,000 Married Filing Jointly), excluding local municipal income taxes. "
+                "On the Estimated Minimum Pre-Tax Income chart, the horizontal dashed benchmark line displays the "
+                "single-wage estimated average annual pre-tax income (52 × average weekly wage) for the selected MSA, "
+                "computed from the most recent two quarters with valid employment levels and weekly wages in BLS QCEW "
+                "for Private Employers across all industries (industry_code = 10)."
             ).classes("text-xs text-slate-600 leading-relaxed")
 
 

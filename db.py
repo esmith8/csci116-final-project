@@ -48,8 +48,17 @@ COMPILED_CONSOLIDATION_RULES: list[tuple[str, tuple[re.Pattern[str], ...]]] = [
 
 ARMA_COEFF_PATTERN = re.compile(r"(?:sma|ma|sar|ar)\d+", re.IGNORECASE)
 
-# --- Add near top of db.py alongside existing constants ---
 ALLOWED_FILING_STATUSES: set[str] = {"single", "married_joint"}
+
+# 2026 FICA Employee Payroll Tax Rates & Thresholds (update here when tax laws change)
+FICA_SOCIAL_SECURITY_RATE: float = 0.062
+FICA_SOCIAL_SECURITY_WAGE_CAP: float = 184_500.0
+FICA_MEDICARE_RATE: float = 0.0145
+FICA_ADDITIONAL_MEDICARE_RATE: float = 0.009
+FICA_ADDITIONAL_MEDICARE_THRESHOLDS: dict[str, float] = {
+    "single": 200_000.0,
+    "married_joint": 250_000.0,
+}
 
 
 def compute_progressive_tax(
@@ -69,22 +78,56 @@ def compute_progressive_tax(
     return total_tax
 
 
+def compute_fica_tax(
+    annual_pre_tax_income: float,
+    filing_status: str = "single",
+    ss_rate: float = FICA_SOCIAL_SECURITY_RATE,
+    ss_wage_cap: float = FICA_SOCIAL_SECURITY_WAGE_CAP,
+    medicare_rate: float = FICA_MEDICARE_RATE,
+    addl_medicare_rate: float = FICA_ADDITIONAL_MEDICARE_RATE,
+    addl_medicare_thresholds: dict[str, float] = FICA_ADDITIONAL_MEDICARE_THRESHOLDS,
+) -> tuple[float, float, float]:
+    """Return (total_fica_tax, social_security_tax, medicare_total_tax) for annual wage income."""
+    if annual_pre_tax_income <= 0.0:
+        return 0.0, 0.0, 0.0
+
+    fs = str(filing_status).strip().lower()
+    if fs not in addl_medicare_thresholds:
+        raise ValueError(f"Unsupported filing_status for FICA: {filing_status}")
+
+    # Social Security (OASDI) applies up to the per-individual statutory wage cap
+    social_security_tax = min(annual_pre_tax_income, ss_wage_cap) * ss_rate
+
+    # Medicare applies to all wages (1.45%) plus Additional Medicare (0.9%) above filing-status threshold
+    base_medicare_tax = annual_pre_tax_income * medicare_rate
+    addl_medicare_threshold = addl_medicare_thresholds[fs]
+    addl_medicare_tax = (
+        max(0.0, annual_pre_tax_income - addl_medicare_threshold) * addl_medicare_rate
+    )
+    medicare_total_tax = base_medicare_tax + addl_medicare_tax
+
+    total_fica_tax = social_security_tax + medicare_total_tax
+    return total_fica_tax, social_security_tax, medicare_total_tax
+
+
 def calculate_annual_after_tax_income(
     annual_pre_tax_income: float,
     fed_std_deduction: float,
     fed_brackets: list[tuple[float, float | None, float]],
     state_std_deduction: float,
     state_brackets: list[tuple[float, float | None, float]],
-) -> tuple[float, float, float]:
-    """Return (annual_after_tax_income, annual_federal_tax, annual_state_tax)."""
+    filing_status: str = "single",
+) -> tuple[float, float, float, float]:
+    """Return (annual_after_tax_income, annual_federal_tax, annual_state_tax, annual_fica_tax)."""
     if annual_pre_tax_income <= 0.0:
-        return 0.0, 0.0, 0.0
+        return 0.0, 0.0, 0.0, 0.0
     fed_taxable = max(0.0, annual_pre_tax_income - fed_std_deduction)
     state_taxable = max(0.0, annual_pre_tax_income - state_std_deduction)
     fed_tax = compute_progressive_tax(fed_taxable, fed_brackets)
     state_tax = compute_progressive_tax(state_taxable, state_brackets)
-    after_tax = annual_pre_tax_income - fed_tax - state_tax
-    return after_tax, fed_tax, state_tax
+    fica_tax, _, _ = compute_fica_tax(annual_pre_tax_income, filing_status=filing_status)
+    after_tax = annual_pre_tax_income - fed_tax - state_tax - fica_tax
+    return after_tax, fed_tax, state_tax, fica_tax
 
 
 def estimate_annual_pre_tax_income(
@@ -93,15 +136,21 @@ def estimate_annual_pre_tax_income(
     fed_brackets: list[tuple[float, float | None, float]],
     state_std_deduction: float,
     state_brackets: list[tuple[float, float | None, float]],
+    filing_status: str = "single",
     tol: float = 1e-6,
 ) -> float:
-    """Solve A(G) = target_annual_after_tax_income for annual pre-tax gross income G."""
+    """Solve A(G) = target_annual_after_tax_income for annual pre-tax gross income G (incl. FICA)."""
     if target_annual_after_tax_income <= 0.0:
         return 0.0
 
     max_fed_rate = max((r for _, _, r in fed_brackets), default=0.37)
     max_state_rate = max((r for _, _, r in state_brackets), default=0.0)
-    min_keep_share = max(0.05, 1.0 - (max_fed_rate + max_state_rate))
+    max_fica_rate = (
+        FICA_SOCIAL_SECURITY_RATE
+        + FICA_MEDICARE_RATE
+        + FICA_ADDITIONAL_MEDICARE_RATE
+    )
+    min_keep_share = max(0.05, 1.0 - (max_fed_rate + max_state_rate + max_fica_rate))
 
     low = float(target_annual_after_tax_income)
     high = (
@@ -113,7 +162,12 @@ def estimate_annual_pre_tax_income(
 
     while (
         calculate_annual_after_tax_income(
-            high, fed_std_deduction, fed_brackets, state_std_deduction, state_brackets
+            high,
+            fed_std_deduction,
+            fed_brackets,
+            state_std_deduction,
+            state_brackets,
+            filing_status=filing_status,
         )[0]
         < target_annual_after_tax_income
     ):
@@ -121,8 +175,13 @@ def estimate_annual_pre_tax_income(
 
     for _ in range(80):
         mid = 0.5 * (low + high)
-        after_tax_mid, _, _ = calculate_annual_after_tax_income(
-            mid, fed_std_deduction, fed_brackets, state_std_deduction, state_brackets
+        after_tax_mid, _, _, _ = calculate_annual_after_tax_income(
+            mid,
+            fed_std_deduction,
+            fed_brackets,
+            state_std_deduction,
+            state_brackets,
+            filing_status=filing_status,
         )
         if abs(after_tax_mid - target_annual_after_tax_income) <= tol:
             return mid
@@ -222,6 +281,7 @@ class HousingRepository:
         self.predictions_db: str = cfg["DATABASE"]["prediction_database_path"]
         self._fred_lookup: dict[str, str] | None = None
         self._tax_cache: dict | None = None
+        self._qcew_income_cache: dict[int, dict] | None = None
 
     def get_fred_lookup(self) -> dict[str, str]:
         """Load and cache fred_code -> title mappings from fred_info in housing_data.db."""
@@ -511,6 +571,7 @@ class HousingRepository:
         if schedule is None:
             return None
 
+        fs = schedule["filing_status"]
         annual_after_tax = float(monthly_after_tax_income) * 12.0
         annual_pre_tax = estimate_annual_pre_tax_income(
             target_annual_after_tax_income=annual_after_tax,
@@ -518,16 +579,23 @@ class HousingRepository:
             fed_brackets=schedule["fed_brackets"],
             state_std_deduction=schedule["state_standard_deduction"],
             state_brackets=schedule["state_brackets"],
+            filing_status=fs,
         )
-        _, annual_fed_tax, annual_state_tax = calculate_annual_after_tax_income(
+        _, annual_fed_tax, annual_state_tax, annual_fica_tax = calculate_annual_after_tax_income(
             annual_pre_tax_income=annual_pre_tax,
             fed_std_deduction=schedule["fed_standard_deduction"],
             fed_brackets=schedule["fed_brackets"],
             state_std_deduction=schedule["state_standard_deduction"],
             state_brackets=schedule["state_brackets"],
+            filing_status=fs,
         )
+        _, annual_ss_tax, annual_medicare_tax = compute_fica_tax(
+            annual_pre_tax_income=annual_pre_tax,
+            filing_status=fs,
+        )
+        total_annual_tax = annual_fed_tax + annual_state_tax + annual_fica_tax
         effective_tax_rate_pct = (
-            ((annual_fed_tax + annual_state_tax) / annual_pre_tax) * 100.0
+            (total_annual_tax / annual_pre_tax) * 100.0
             if annual_pre_tax > 0.0
             else 0.0
         )
@@ -537,8 +605,104 @@ class HousingRepository:
             "annual_pre_tax_income": annual_pre_tax,
             "annual_federal_tax": annual_fed_tax,
             "annual_state_tax": annual_state_tax,
+            "annual_fica_tax": annual_fica_tax,
+            "annual_social_security_tax": annual_ss_tax,
+            "annual_medicare_tax": annual_medicare_tax,
             "effective_tax_rate_pct": effective_tax_rate_pct,
         }
+    
+    def _load_qcew_income_cache(self) -> dict[int, dict]:
+        """Compute and cache single-wage estimated annual pre-tax income per region_id from QCEW."""
+        if self._qcew_income_cache is not None:
+            return self._qcew_income_cache
+
+        with sqlite3.connect(self.housing_db) as conn:
+            metros_df = pd.read_sql_query(
+                """
+                SELECT region_id, city, state, TRIM(CAST(qcew_msa_code AS TEXT)) AS qcew_msa_code
+                FROM metro_mappings
+                WHERE qcew_msa_code IS NOT NULL
+                """,
+                conn,
+            )
+            qcew_df = pd.read_sql_query(
+                """
+                SELECT TRIM(CAST(area_fips AS TEXT)) AS area_fips,
+                       date,
+                       month1_emplvl,
+                       month2_emplvl,
+                       month3_emplvl,
+                       avg_wkly_wage
+                FROM qcew
+                WHERE TRIM(own_title) = 'Private'
+                  AND TRIM(CAST(industry_code AS TEXT)) = '10'
+                  AND avg_wkly_wage IS NOT NULL
+                  AND avg_wkly_wage > 0
+                """,
+                conn,
+            )
+
+        if metros_df.empty or qcew_df.empty:
+            self._qcew_income_cache = {}
+            return self._qcew_income_cache
+
+        qcew_df["dt"] = pd.to_datetime(qcew_df["date"], errors="coerce")
+        qcew_df = qcew_df.dropna(subset=["dt"]).sort_values("dt").reset_index(drop=True)
+        qcew_df["quarter_label"] = qcew_df["dt"].apply(lambda d: f"{d.year} Q{d.quarter}")
+        qcew_df["avg_qtr_emplvl"] = (
+            qcew_df["month1_emplvl"].fillna(0.0).astype(float)
+            + qcew_df["month2_emplvl"].fillna(0.0).astype(float)
+            + qcew_df["month3_emplvl"].fillna(0.0).astype(float)
+        ) / 3.0
+
+        cache: dict[int, dict] = {}
+        for _, m_row in metros_df.iterrows():
+            rid = int(m_row["region_id"])
+            msa_code = str(m_row["qcew_msa_code"]).strip()
+            sub = qcew_df[qcew_df["area_fips"] == msa_code].sort_values("dt")
+            if sub.empty:
+                continue
+
+            # Inspect the latest 4 quarters so we use recent wages and valid employment levels
+            recent_window = sub.tail(4)
+            valid_emp = recent_window[recent_window["avg_qtr_emplvl"] > 0.0].tail(2)
+
+            if len(valid_emp) == 2:
+                selected = valid_emp
+                total_emp = float(selected["avg_qtr_emplvl"].sum())
+                weighted_wkly = (
+                    float((selected["avg_wkly_wage"].astype(float) * selected["avg_qtr_emplvl"]).sum())
+                    / total_emp
+                )
+                is_weighted = True
+            else:
+                selected = recent_window.tail(2)
+                weighted_wkly = float(selected["avg_wkly_wage"].astype(float).mean())
+                is_weighted = False
+
+            quarters_used = selected["quarter_label"].tolist()
+            quarters_str = " & ".join(quarters_used)
+            annual_income = weighted_wkly * 52.0
+
+            cache[rid] = {
+                "region_id": rid,
+                "city": str(m_row["city"]).strip(),
+                "state": str(m_row["state"]).strip(),
+                "qcew_msa_code": msa_code,
+                "quarters": quarters_used,
+                "quarters_label": quarters_str,
+                "is_employment_weighted": is_weighted,
+                "avg_weekly_wage": weighted_wkly,
+                "annual_pre_tax_income": annual_income,
+            }
+
+        self._qcew_income_cache = cache
+        return self._qcew_income_cache
+
+    def get_qcew_estimated_annual_income(self, region_id: int) -> dict | None:
+        """Return QCEW Private Employers (all industries) single-wage annual pre-tax income for region_id."""
+        cache = self._load_qcew_income_cache()
+        return cache.get(int(region_id))
 
     def get_latest_mortgage_rate(self) -> dict | None:
         """Fetch the most recent MORTGAGE30US value and quarter label from fred_data in housing_data.db."""
