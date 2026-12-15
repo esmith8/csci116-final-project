@@ -425,6 +425,23 @@ create_msa_dataframe = function(row){
   }
   
   #######################################################################################
+  # Population and CPI
+  #######################################################################################
+  if (!is.na(population_fred_code) && nzchar(trimws(population_fred_code))){
+    population_df = get_fred_series(population_fred_code)
+    if (nrow(population_df) > 0){
+      df_list = append_item_to_list(df_list, population_df)
+    }
+  }
+
+  if (!is.na(cpi_fred_code) && nzchar(trimws(cpi_fred_code))){
+    cpi_df = get_fred_series(cpi_fred_code)
+    if (nrow(cpi_df) > 0){
+      df_list = append_item_to_list(df_list, cpi_df)
+    }
+  }
+  
+  #######################################################################################
   # QCEW
   #######################################################################################
   # Realized that the seasonally adjusted data likely isn't reliable given that there are negative values, so
