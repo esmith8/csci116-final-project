@@ -367,6 +367,16 @@ def build_compare_history_figure(
             "tickformat": ",.0f",
             "val_fmt": lambda v: f"${v:,.2f}{'/mo' if is_rental else ''}",
         },
+        "population": {
+            "series_key": "population_series",
+            "title": "Total Population (Annual) — Selected Metros",
+            "x_title": "Year",
+            "y_title": "Total Population",
+            "tickprefix": "",
+            "ticksuffix": "",
+            "tickformat": ",.0f",
+            "val_fmt": lambda v: f"{v:,.0f}",
+        },
         "crime": {
             "series_key": "crime_series",
             "title": "Total Crime per 100,000 (Annual) — Selected Metros",
@@ -386,6 +396,16 @@ def build_compare_history_figure(
             "ticksuffix": "",
             "tickformat": ".1f",
             "val_fmt": lambda v: f"{v:.2f}%",
+        },
+        "irpd": {
+            "series_key": "irpd_series",
+            "title": "Implicit Regional Price Deflator (Annual) — Selected Metros",
+            "x_title": "Year",
+            "y_title": "Index (U.S. 2017 = 100)",
+            "tickprefix": "",
+            "ticksuffix": "",
+            "tickformat": ".1f",
+            "val_fmt": lambda v: f"{v:.2f}",
         },
         "delay": {
             "series_key": "delay_series",
@@ -527,14 +547,17 @@ def build_compare_history_figure(
                         name=title,
                         legendgroup=group_id,
                         line=dict(color=color, width=2.8, dash="solid"),
-                        marker=dict(size=6, color=color, symbol="circle"),
+                        marker=dict(
+                            size=8 if idx == 0 else 6,
+                            color=color,
+                            symbol="hexagon-open-dot" if idx == 0 else "circle",
+                        ),
                         hovertext=h_hover,
                         hovertemplate="%{hovertext}<extra></extra>",
                     )
                 )
 
             if pred_points:
-                # Bridge from last historical point so solid and dashed segments connect smoothly
                 if hist_points:
                     bridge_q, bridge_v = hist_points[-1]
                     fx = [bridge_q] + [p[0] for p in pred_points]
@@ -646,6 +669,17 @@ def build_compare_history_figure(
             all_y_vals.append(v)
         per_metro_entries.append((idx, display_title, line_color, clean_entries))
 
+    us_irpd_entries: list[tuple[int, float]] = []
+    if metric_key == "irpd":
+        raw_us_irpd = COMPARE_DATASET.get("us_irpd_series", [])
+        us_irpd_entries = sorted(
+            [(int(p), float(v)) for p, v in raw_us_irpd if v is not None],
+            key=lambda item: item[0],
+        )
+        for p, v in us_irpd_entries:
+            all_periods_set.add(p)
+            all_y_vals.append(v)
+
     if not all_y_vals:
         empty_fig = go.Figure()
         empty_fig.add_annotation(
@@ -668,7 +702,7 @@ def build_compare_history_figure(
 
     ordered_periods = [str(p) for p in sorted(all_periods_set)]
 
-    for _, title, color, entries in per_metro_entries:
+    for idx, title, color, entries in per_metro_entries:
         if not entries:
             continue
         x_vals = [str(p) for p, _ in entries]
@@ -688,14 +722,43 @@ def build_compare_history_figure(
                 mode="lines+markers",
                 name=title,
                 line=dict(color=color, width=2.8),
-                marker=dict(size=7, color=color, line=dict(width=1, color="white")),
+                marker=dict(
+                    size=9 if idx == 0 else 7,
+                    color=color,
+                    symbol="hexagon-open-dot" if idx == 0 else "circle",
+                    line=dict(width=1, color="white"),
+                ),
                 hovertext=hover_texts,
                 hovertemplate="%{hovertext}<extra></extra>",
             )
         )
 
-    if metric_key == "rpp":
-        included_vals = all_y_vals + [100.0]
+    if metric_key == "irpd" and us_irpd_entries:
+        us_x = [str(p) for p, _ in us_irpd_entries]
+        us_y = [v for _, v in us_irpd_entries]
+        us_hover = [
+            (
+                f"<b>U.S. Index (2017 = 100)</b><br>"
+                f"{cfg['x_title']}: {p}<br>"
+                f"Value: {cfg['val_fmt'](v)}"
+            )
+            for p, v in us_irpd_entries
+        ]
+        fig.add_trace(
+            go.Scatter(
+                x=us_x,
+                y=us_y,
+                mode="lines+markers",
+                name="U.S. Index (2017 = 100)",
+                line=dict(color="#475569", width=2.2, dash="dash"),
+                marker=dict(size=6, color="#475569", line=dict(width=1, color="white")),
+                hovertext=us_hover,
+                hovertemplate="%{hovertext}<extra></extra>",
+            )
+        )
+
+    if metric_key in {"rpp", "irpd"}:
+        included_vals = all_y_vals + ([100.0] if metric_key == "rpp" else [])
         data_min = min(included_vals)
         data_max = max(included_vals)
         span = data_max - data_min
@@ -707,15 +770,16 @@ def build_compare_history_figure(
             ticksuffix=cfg["ticksuffix"],
             tickformat=cfg["tickformat"],
         )
-        fig.add_hline(
-            y=100.0,
-            line_width=1.8,
-            line_dash="dash",
-            line_color="#475569",
-            annotation_text="U.S. Average",
-            annotation_position="top left",
-            annotation_font=dict(size=11, color="#334155"),
-        )
+        if metric_key == "rpp":
+            fig.add_hline(
+                y=100.0,
+                line_width=1.8,
+                line_dash="dash",
+                line_color="#475569",
+                annotation_text="U.S. Average",
+                annotation_position="top left",
+                annotation_font=dict(size=11, color="#334155"),
+            )
     else:
         max_y = max(all_y_vals)
         y_axis_cfg = dict(
@@ -1705,7 +1769,7 @@ def render_compare_metros() -> None:
                         "Lower values are better; axes scaled to all-metro min–max"
                         if is_qol_view
                         else "Historical & forecasted trajectories across selected metropolitan areas"
-                    ).classes("text-xs text-slate-600")
+                    ).classes("text-lg italic text-slate-600")
 
                 with ui.row().classes("items-center gap-2 flex-wrap"):
                     for mode_key, mode_label in COMPARE_VIEW_MODES.items():
@@ -1907,10 +1971,13 @@ def render_compare_metros() -> None:
                             ).classes("w-full bg-white")
 
             # Historical & Forecast Trajectory Comparison Line Plot
+            # Historical & Forecast Trajectory Comparison Line Plot
             history_metric_options: dict[str, str] = {
                 "price": f"Historical & Forecasted {var_label}",
+                "population": "Total Population (Annual)",
                 "crime": "Total Crime per 100,000 (Annual)",
                 "rpp": "Regional Price Parities: All Items (Annual)",
+                "irpd": "Implicit Regional Price Deflator (Annual)",
                 "delay": "Annual Delay Hours / Auto Commuter (Annual)",
                 "unemployment": "Unemployment Rate Average (Quarterly)",
             }
@@ -2028,6 +2095,33 @@ def render_compare_metros() -> None:
                         "unemp_series", "Quarter", lambda v: f"{v:.2f}%"
                     )
                     ui.table(columns=u_cols, rows=u_rows, row_key="period").props(
+                        "flat bordered dense hide-bottom"
+                    ).classes("w-full")
+
+                    ui.label(
+                        "Total Population (Annual)"
+                    ).classes("text-sm font-semibold text-slate-800")
+                    p_cols, p_rows = _build_series_table(
+                        "population_series", "Year", lambda v: f"{v:,.0f}"
+                    )
+                    ui.table(columns=p_cols, rows=p_rows, row_key="period").props(
+                        "flat bordered dense hide-bottom"
+                    ).classes("w-full")
+
+                    ui.label(
+                        "Implicit Regional Price Deflator (Annual — Index: U.S. 2017 = 100)"
+                    ).classes("text-sm font-semibold text-slate-800")
+                    i_cols, i_rows = _build_series_table(
+                        "irpd_series", "Year", lambda v: f"{v:.2f}"
+                    )
+                    us_irpd_map = dict(COMPARE_DATASET.get("us_irpd_series", []))
+                    i_cols.append(
+                        {"name": "us_index", "label": "U.S. Index", "field": "us_index", "align": "right"}
+                    )
+                    for r in i_rows:
+                        us_val = us_irpd_map.get(int(r["period"]))
+                        r["us_index"] = f"{us_val:.2f}" if us_val is not None else "N/A"
+                    ui.table(columns=i_cols, rows=i_rows, row_key="period").props(
                         "flat bordered dense hide-bottom"
                     ).classes("w-full")
 
