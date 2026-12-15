@@ -931,167 +931,167 @@ def compute_affordability_series(
 
     return best_model, None, is_home, records
 
-def compute_dashed_line_annotation(
-    qcew_annual: float,
+def compute_benchmark_line_annotations(
+    benchmarks: list[dict],
     series_y_values: list[list[float]],
     ordered_quarters: list[str],
-    label_text: str,
     chart_height_px: int = 430,
-) -> tuple[list[float], dict]:
+) -> tuple[list[float], list[dict]]:
     """
-    Compute y-axis bounds [y_min, y_max] and a Plotly annotation config for the horizontal
-    dashed benchmark line at y = qcew_annual.
-
-    Placement priority:
-    1. Directly below the dashed line (no connector line) when clearance below is sufficient.
-    2. Directly above the dashed line (no connector line) if below is crowded but above is clear.
-    3. Nearest open vertical whitespace band (preferring below on ties) with a vertical leader
-       line connecting the text box to the dashed line when sandwiched between other series.
+    Compute y-axis bounds [y_min, y_max] and non-overlapping Plotly annotations
+    for multiple horizontal reference lines (2025 ACS S1901 median incomes).
     """
-    all_y = [y for ys in series_y_values for y in ys if y is not None] + [qcew_annual]
+    bench_vals = [float(b["value"]) for b in benchmarks]
+    all_y = [y for ys in series_y_values for y in ys if y is not None] + bench_vals
     raw_min = min(all_y)
     raw_max = max(all_y)
-    raw_span = max(raw_max - raw_min, qcew_annual * 0.15, 5000.0)
+    raw_span = max(raw_max - raw_min, max(bench_vals) * 0.15, 5000.0)
 
-    # Extra bottom padding ensures labels beneath the lowest line never clip
-    y_min = max(0.0, raw_min - raw_span * 0.20)
+    y_min = max(0.0, raw_min - raw_span * 0.18)
     y_max = raw_max + raw_span * 0.14
     y_span = max(y_max - y_min, 1.0)
 
-    plot_area_px = max(chart_height_px - 125, 180)
-    min_clearance = y_span * (28.0 / plot_area_px)
+    plot_area_px = max(chart_height_px - 140, 180)
+    min_clearance = y_span * (24.0 / plot_area_px)
+    label_half_height = y_span * (11.0 / plot_area_px)
 
-    other_y = sorted(y for ys in series_y_values for y in ys if y is not None)
-    below_candidates = [y for y in other_y if y < qcew_annual]
-    above_candidates = [y for y in other_y if y > qcew_annual]
-    overlapping_candidates = [
-        y for y in other_y if abs(y - qcew_annual) <= y_span * 0.005
-    ]
-
-    nearest_below = max(below_candidates) if below_candidates else y_min
-    nearest_above = min(above_candidates) if above_candidates else y_max
-
-    clearance_below = 0.0 if overlapping_candidates else (qcew_annual - nearest_below)
-    clearance_above = 0.0 if overlapping_candidates else (nearest_above - qcew_annual)
-
-    base_font = dict(size=11, color="#1e293b")
-
-    # 1. Preferred: Directly underneath the dashed line (no connector line needed)
-    if clearance_below >= min_clearance:
-        return [y_min, y_max], dict(
-            text=label_text,
-            xref="paper",
-            x=0.01,
-            xanchor="left",
-            yref="y",
-            y=qcew_annual,
-            yanchor="top",
-            yshift=-4,
-            showarrow=False,
-            font=base_font,
-            bgcolor="rgba(255, 255, 255, 0.85)",
-            borderpad=2,
-        )
-
-    # 2. Fallback when only below is obstructed: Directly above the dashed line
-    if clearance_above >= min_clearance:
-        return [y_min, y_max], dict(
-            text=label_text,
-            xref="paper",
-            x=0.01,
-            xanchor="left",
-            yref="y",
-            y=qcew_annual,
-            yanchor="bottom",
-            yshift=4,
-            showarrow=False,
-            font=base_font,
-            bgcolor="rgba(255, 255, 255, 0.85)",
-            borderpad=2,
-        )
-
-    # 3. Sandwiched between lines above and below: Locate nearest open whitespace band
     occupied: list[tuple[float, float]] = []
-    line_half_pad = y_span * (10.0 / plot_area_px)
+    line_half_pad = y_span * (9.0 / plot_area_px)
     for ys in series_y_values:
         valid = [y for y in ys if y is not None]
         if valid:
             occupied.append((min(valid) - line_half_pad, max(valid) + line_half_pad))
-    occupied.sort(key=lambda iv: iv[0])
 
-    merged: list[tuple[float, float]] = []
-    for low, high in occupied:
-        if not merged or low > merged[-1][1]:
-            merged.append((low, high))
-        else:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], high))
+    ref_line_pad = y_span * (4.0 / plot_area_px)
+    for b_val in bench_vals:
+        occupied.append((b_val - ref_line_pad, b_val + ref_line_pad))
 
-    gaps: list[tuple[float, float]] = []
-    cursor = y_min
-    for low, high in merged:
-        if low > cursor:
-            gaps.append((cursor, low))
-        cursor = max(cursor, high)
-    if y_max > cursor:
-        gaps.append((cursor, y_max))
-
-    tall_gaps = [g for g in gaps if (g[1] - g[0]) >= min_clearance]
-    if not tall_gaps:
-        if qcew_annual <= (y_min + y_max) * 0.5 and y_min > 0:
-            bottom_edge = merged[0][0] if merged else qcew_annual
-            y_min = max(0.0, bottom_edge - min_clearance * 1.35)
-            gaps.insert(0, (y_min, bottom_edge))
-        else:
-            top_edge = merged[-1][1] if merged else qcew_annual
-            y_max = top_edge + min_clearance * 1.35
-            gaps.append((top_edge, y_max))
-        tall_gaps = [g for g in gaps if (g[1] - g[0]) >= min_clearance] or gaps
-
-    def gap_sort_key(g: tuple[float, float]) -> tuple[float, int]:
-        g_low, g_high = g
-        g_mid = 0.5 * (g_low + g_high)
-        if g_high <= qcew_annual:
-            return (qcew_annual - g_high, 0)  # Prefer below on ties
-        if g_low >= qcew_annual:
-            return (g_low - qcew_annual, 1)
-        return (0.0, 0 if g_mid <= qcew_annual else 1)
-
-    best_low, best_high = min(tall_gaps, key=gap_sort_key)
-
-    if best_high <= qcew_annual:
-        text_y = best_high - min_clearance * 0.45
-    elif best_low >= qcew_annual:
-        text_y = best_low + min_clearance * 0.45
-    else:
-        text_y = qcew_annual - min_clearance * 0.5
-
-    # Anchor slightly past the first category tick (x=0.12) so the vertical leader
-    # line connects cleanly to the dashed line without crossing the Q1 point marker
+    annotations: list[dict] = []
+    base_font = dict(size=10.5, color="#1e293b")
     anchor_x = 0.12 if len(ordered_quarters) > 1 else 0
 
-    return [y_min, y_max], dict(
-        text=label_text,
-        xref="x",
-        x=anchor_x,
-        yref="y",
-        y=qcew_annual,
-        axref="x",
-        ax=anchor_x,
-        ayref="y",
-        ay=text_y,
-        xanchor="left",
-        yanchor="middle",
-        showarrow=True,
-        arrowhead=2,
-        arrowsize=0.85,
-        arrowwidth=1.4,
-        arrowcolor="#334155",
-        font=base_font,
-        bgcolor="rgba(255, 255, 255, 0.92)",
-        bordercolor="rgba(148, 163, 184, 0.65)",
-        borderwidth=1,
-        borderpad=3,
-    )
+    for b in sorted(benchmarks, key=lambda item: float(item["value"]), reverse=True):
+        val = float(b["value"])
+        label_text = str(b["label"])
+        line_color = str(b.get("color", "#334155"))
+
+        below_top = max([hi for lo, hi in occupied if hi <= val - ref_line_pad], default=y_min)
+        above_bot = min([lo for lo, hi in occupied if lo >= val + ref_line_pad], default=y_max)
+
+        clearance_below = val - below_top
+        clearance_above = above_bot - val
+
+        if clearance_below >= min_clearance:
+            annotations.append(
+                dict(
+                    text=label_text,
+                    xref="paper",
+                    x=0.01,
+                    xanchor="left",
+                    yref="y",
+                    y=val,
+                    yanchor="top",
+                    yshift=-3,
+                    showarrow=False,
+                    font=base_font,
+                    bgcolor="rgba(255, 255, 255, 0.88)",
+                    borderpad=2,
+                )
+            )
+            occupied.append((val - min_clearance, val))
+        elif clearance_above >= min_clearance:
+            annotations.append(
+                dict(
+                    text=label_text,
+                    xref="paper",
+                    x=0.01,
+                    xanchor="left",
+                    yref="y",
+                    y=val,
+                    yanchor="bottom",
+                    yshift=3,
+                    showarrow=False,
+                    font=base_font,
+                    bgcolor="rgba(255, 255, 255, 0.88)",
+                    borderpad=2,
+                )
+            )
+            occupied.append((val, val + min_clearance))
+        else:
+            sorted_occ = sorted(occupied, key=lambda iv: iv[0])
+            merged: list[tuple[float, float]] = []
+            for lo, hi in sorted_occ:
+                if not merged or lo > merged[-1][1]:
+                    merged.append((lo, hi))
+                else:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+
+            gaps: list[tuple[float, float]] = []
+            cursor = y_min
+            for lo, hi in merged:
+                if lo > cursor:
+                    gaps.append((cursor, lo))
+                cursor = max(cursor, hi)
+            if y_max > cursor:
+                gaps.append((cursor, y_max))
+
+            tall_gaps = [g for g in gaps if (g[1] - g[0]) >= min_clearance]
+            if not tall_gaps:
+                if val <= (y_min + y_max) * 0.5 and y_min > 0:
+                    bottom_edge = merged[0][0] if merged else val
+                    y_min = max(0.0, bottom_edge - min_clearance * 1.35)
+                    gaps.insert(0, (y_min, bottom_edge))
+                else:
+                    top_edge = merged[-1][1] if merged else val
+                    y_max = top_edge + min_clearance * 1.35
+                    gaps.append((top_edge, y_max))
+                tall_gaps = [g for g in gaps if (g[1] - g[0]) >= min_clearance] or gaps
+
+            def _gap_key(g: tuple[float, float]) -> tuple[float, int]:
+                g_lo, g_hi = g
+                if g_hi <= val:
+                    return (val - g_hi, 0)
+                if g_lo >= val:
+                    return (g_lo - val, 1)
+                return (0.0, 0)
+
+            best_lo, best_hi = min(tall_gaps, key=_gap_key)
+            if best_hi <= val:
+                text_y = best_hi - label_half_height
+            elif best_lo >= val:
+                text_y = best_lo + label_half_height
+            else:
+                text_y = val - label_half_height
+
+            annotations.append(
+                dict(
+                    text=label_text,
+                    xref="x",
+                    x=anchor_x,
+                    yref="y",
+                    y=val,
+                    axref="x",
+                    ax=anchor_x,
+                    ayref="y",
+                    ay=text_y,
+                    xanchor="left",
+                    yanchor="middle",
+                    showarrow=True,
+                    arrowhead=2,
+                    arrowsize=0.8,
+                    arrowwidth=1.3,
+                    arrowcolor=line_color,
+                    font=base_font,
+                    bgcolor="rgba(255, 255, 255, 0.92)",
+                    bordercolor="rgba(148, 163, 184, 0.65)",
+                    borderwidth=1,
+                    borderpad=2,
+                )
+            )
+            occupied.append((text_y - label_half_height, text_y + label_half_height))
+
+    return [y_min, y_max], annotations
+
 
 def build_affordability_income_figure(
     region_id: int,
@@ -1109,8 +1109,8 @@ def build_affordability_income_figure(
         "min_pre_tax_annual" if income_type == "pre_tax" else "min_after_tax_annual"
     )
 
-    qcew_income_info = (
-        repo.get_qcew_estimated_annual_income(region_id)
+    acs_income_info = (
+        repo.get_acs_median_incomes(region_id)
         if income_type == "pre_tax"
         else None
     )
@@ -1210,69 +1210,96 @@ def build_affordability_income_figure(
     y_max = max(all_plotted_y)
     y_pad = max((y_max - y_min) * 0.14, y_max * 0.08, 2500.0)
     y_axis_range = [max(0.0, y_min - y_pad), y_max + y_pad]
+    has_acs_benchmarks = False
 
-    # Add horizontal dashed reference line for single-wage MSA QCEW pre-tax income
-    if income_type == "pre_tax" and qcew_income_info is not None:
-        qcew_annual = float(qcew_income_info["annual_pre_tax_income"])
-        qcew_wkly = float(qcew_income_info["avg_weekly_wage"])
-        q_label_str = str(qcew_income_info["quarters_label"])
-        msa_code = str(qcew_income_info["qcew_msa_code"])
-        weight_note = (
-            "employment-weighted"
-            if qcew_income_info["is_employment_weighted"]
-            else "unweighted; employment suppressed"
-        )
+    # Add horizontal reference lines for 2025 ACS 1-Year Estimates Subject Table S1901 median incomes
+    if income_type == "pre_tax" and acs_income_info is not None:
+        fips_code = str(acs_income_info["area_fips_code"])
+        acs_area_name = str(acs_income_info["acs_area_name"]) or city_label
+        source_label = str(acs_income_info["source_label"])
 
-        legend_name = (
-            f"Est. Avg. Annual Pre-Tax Income (Single Wage: ${qcew_annual:,.0f}/yr)"
-        )
-        hover_detail = (
-            f"<b>Estimated Average Annual Pre-Tax Income (Single Wage)</b><br>"
-            f"MSA: {city_label} ({msa_code})<br>"
-            f"Annual Pre-Tax Income (52 × Avg. Weekly Wage): ${qcew_annual:,.2f}/yr<br>"
-            f"Avg. Weekly Wage: ${qcew_wkly:,.2f}/wk ({weight_note})<br>"
-            f"Basis: {q_label_str} — QCEW Private Employers, All Industries"
-        )
+        acs_specs = [
+            (
+                "married_couple_families_median_income",
+                "Married-Couple Families Median Income",
+                "#0f172a",
+                "dash",
+            ),
+            (
+                "households_median_income",
+                "All Households Median Income",
+                "#334155",
+                "dot",
+            ),
+            (
+                "nonfamily_households_median_income",
+                "Nonfamily Households Median Income",
+                "#475569",
+                "dashdot",
+            ),
+        ]
 
-        fig.add_trace(
-            go.Scatter(
-                x=ordered_quarters,
-                y=[qcew_annual] * len(ordered_quarters),
-                mode="lines",
-                name=legend_name,
-                line=dict(color="#1e293b", width=2.5, dash="dash"),
-                hovertext=[hover_detail] * len(ordered_quarters),
-                hovertemplate="%{hovertext}<extra></extra>",
+        active_benchmarks: list[dict] = []
+        for field_key, group_label, line_color, dash_style in acs_specs:
+            raw_val = acs_income_info.get(field_key)
+            if raw_val is None:
+                continue
+
+            median_val = float(raw_val)
+            monthly_equiv = median_val / 12.0
+            has_acs_benchmarks = True
+
+            legend_name = f"2025 ACS S1901 {group_label}: ${median_val:,.0f}/yr"
+            hover_detail = (
+                f"<b>{group_label}: ${median_val:,.0f}/yr (${monthly_equiv:,.2f}/mo)</b><br>"
+                f"Source: {source_label}<br>"
+                f"Metro Area: {acs_area_name} (CBSA/FIPS {fips_code})"
             )
-        )
 
-        fig.add_hline(
-            y=qcew_annual,
-            line_width=2.0,
-            line_dash="dash",
-            line_color="#1e293b",
-        )
+            fig.add_trace(
+                go.Scatter(
+                    x=ordered_quarters,
+                    y=[median_val] * len(ordered_quarters),
+                    mode="lines",
+                    name=legend_name,
+                    line=dict(color=line_color, width=2.2, dash=dash_style),
+                    hovertext=[hover_detail] * len(ordered_quarters),
+                    hovertemplate="%{hovertext}<extra></extra>",
+                )
+            )
 
-        dashed_label = (
-            f"Single-Wage Est. Avg. Pre-Tax Income: ${qcew_annual:,.0f}/yr "
-            f"({q_label_str} QCEW Private Employers, All Industries — {city_label})"
-        )
-        y_axis_range, annotation_cfg = compute_dashed_line_annotation(
-            qcew_annual=qcew_annual,
-            series_y_values=series_y_values,
-            ordered_quarters=ordered_quarters,
-            label_text=dashed_label,
-            chart_height_px=430,
-        )
-        fig.add_annotation(**annotation_cfg)
+            fig.add_hline(
+                y=median_val,
+                line_width=1.8,
+                line_dash=dash_style,
+                line_color=line_color,
+            )
 
-        chart_title = (
-            f"{chart_title}<br>"
-            f"<span style='font-size: 12px; color: #475569;'>"
-            f"Dashed Line: ${qcew_annual:,.2f}/yr (${qcew_wkly:,.2f}/wk × 52) single-wage benchmark from "
-            f"{q_label_str} QCEW Private Employers (All Industries) for {city_label} ({msa_code})"
-            f"</span>"
-        )
+            active_benchmarks.append(
+                {
+                    "value": median_val,
+                    "color": line_color,
+                    "label": f"2025 ACS S1901 {group_label}: ${median_val:,.0f}/yr",
+                }
+            )
+
+        if active_benchmarks:
+            y_axis_range, annotations = compute_benchmark_line_annotations(
+                benchmarks=active_benchmarks,
+                series_y_values=series_y_values,
+                ordered_quarters=ordered_quarters,
+                chart_height_px=430,
+            )
+            for ann in annotations:
+                fig.add_annotation(**ann)
+
+            chart_title = (
+                f"{chart_title}<br>"
+                f"<span style='font-size: 12px; color: #475569;'>"
+                f"Horizontal Reference Lines: {source_label} — Median Pre-Tax Income for "
+                f"{acs_area_name} (CBSA/FIPS {fips_code})"
+                f"</span>"
+            )
 
     fig.update_layout(
         title=chart_title,
@@ -1291,10 +1318,225 @@ def build_affordability_income_figure(
         ),
         hovermode="closest",
         hoverdistance=30,
-        legend_title_text="Housing / Rental Series & MSA Wage Benchmark",
-        margin=dict(l=60, r=25, t=78 if income_type == "pre_tax" else 60, b=45),
+        legend_title_text=(
+            "Housing / Rental Series & 2025 ACS S1901 Medians"
+            if has_acs_benchmarks
+            else "Housing / Rental Series"
+        ),
+        margin=dict(l=60, r=25, t=78 if has_acs_benchmarks else 60, b=45),
     )
     return fig
+
+
+@ui.refreshable
+def render_affordability_analysis() -> None:
+    """Renders the Lifestyle Affordability tab for the currently selected metro and budget parameters."""
+    meta = METRO_LOOKUP.get(state.region_id, {})
+    city_name = str(meta.get("city", "")).strip()
+    state_abbr = str(meta.get("state", "")).strip()
+    city_label = CITY_OPTIONS.get(state.region_id, str(state.region_id))
+
+    tax_info = repo.get_state_property_tax(state_abbr)
+    mortgage_info = repo.get_latest_mortgage_rate()
+    income_tax_schedule = repo.get_tax_schedule(state_abbr, state.filing_status)
+    acs_income_info = repo.get_acs_median_incomes(state.region_id)
+
+    tax_rate_pct = tax_info["property_tax_rate_percent_2025"] if tax_info else None
+    tax_city = tax_info["property_tax_city"] if tax_info else None
+    mortgage_rate_pct = mortgage_info["rate_percent"] if mortgage_info else None
+    mortgage_date = mortgage_info["date"] if mortgage_info else None
+    filing_label = FILING_STATUS_OPTIONS.get(state.filing_status, state.filing_status)
+
+    remaining_income_pct = 100.0 - (
+        state.retirement_contribution_pct + state.everything_else_pct
+    )
+
+    with ui.column().classes("w-full gap-4"):
+        # Context & Assumptions Summary Card
+        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
+            with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
+                ui.label(
+                    f"Lifestyle Affordability — {city_label}"
+                ).classes("text-base font-bold text-slate-800")
+
+                rate_parts = []
+                if mortgage_rate_pct is not None:
+                    rate_parts.append(
+                        f"30-Yr Fixed Mortgage (MORTGAGE30US as of {mortgage_date}): {mortgage_rate_pct:.3f}%"
+                    )
+                if tax_rate_pct is not None:
+                    rate_parts.append(
+                        f"2025 Property Tax Rate ({state_abbr}): {tax_rate_pct:.3f}%"
+                    )
+                ui.label("  |  ".join(rate_parts)).classes(
+                    "text-xs font-semibold text-blue-700"
+                )
+
+            tax_summary_str = (
+                f"Filing Status: {filing_label} (2026 Federal Std. Ded.: "
+                f"${income_tax_schedule['fed_standard_deduction']:,.0f}, "
+                f"{state_abbr} Std. Ded.: ${income_tax_schedule['state_standard_deduction']:,.0f})"
+                if income_tax_schedule is not None
+                else f"Filing Status: {filing_label} (Tax Tables Not Loaded)"
+            )
+
+            ui.label(
+                f"Active Monthly Budget Parameters — Fixed Costs: ${state.debt_repayment_amt:,.2f}/mo  |  "
+                f"Roth Retirement / Savings: {state.retirement_contribution_pct:.1f}%  |  "
+                f"Everything Else: {state.everything_else_pct:.1f}%  |  "
+                f"Available Housing + Fixed-Cost Share: {remaining_income_pct:.1f}%  |  "
+                f"{tax_summary_str}  |  "
+                f"Condo/Co-Op HOA: ${state.condo_hoa_fee_amt:,.2f}/mo  |  "
+                f"Single Family HOA: ${state.single_family_hoa_fee_amt:,.2f}/mo"
+            ).classes("text-xs text-slate-600 mt-1")
+
+            if acs_income_info is not None:
+                def _fmt_acs(val: float | None) -> str:
+                    return f"${val:,.0f}/yr" if val is not None else "N/A"
+
+                ui.label(
+                    f"2025 ACS 1-Year Estimates Subject Table S1901 Median Pre-Tax Incomes "
+                    f"({acs_income_info['acs_area_name']}, CBSA/FIPS {acs_income_info['area_fips_code']}) — "
+                    f"All Households: {_fmt_acs(acs_income_info['households_median_income'])}  |  "
+                    f"Married-Couple Families: {_fmt_acs(acs_income_info['married_couple_families_median_income'])}  |  "
+                    f"Nonfamily Households: {_fmt_acs(acs_income_info['nonfamily_households_median_income'])}"
+                ).classes("text-xs font-medium text-slate-700 mt-1")
+
+            if tax_info is not None:
+                if city_name.lower() != tax_city.lower():
+                    with ui.card().classes(
+                        "w-full bg-amber-50 border border-amber-200 shadow-none px-3 py-2 mt-2"
+                    ):
+                        ui.label(
+                            f"Property Tax Reference Note: Property tax rates are matched by state ({state_abbr}). "
+                            f"Because {city_name} is not the state benchmark municipality in state_mappings, "
+                            f"this analysis uses the {state_abbr} rate of {tax_rate_pct:.3f}% derived from "
+                            f"{tax_city}, {state_abbr}."
+                        ).classes("text-xs text-amber-900")
+                else:
+                    ui.label(
+                        f"Property Tax Reference Note: Matched to {state_abbr}; the benchmark city "
+                        f"({tax_city}, {state_abbr}, {tax_rate_pct:.3f}%) matches the selected metro."
+                    ).classes("text-xs text-slate-500 mt-1")
+
+            if remaining_income_pct <= 0:
+                with ui.card().classes(
+                    "w-full bg-red-50 border border-red-200 shadow-none px-3 py-2 mt-2"
+                ):
+                    ui.label(
+                        "Warning: Roth Retirement / Savings (%) plus Everything Else (%) is 100% or greater, "
+                        "leaving no remaining after-tax income share for housing and fixed costs."
+                    ).classes("text-xs font-medium text-red-800")
+
+        # Income Trajectory Line Chart Card
+        with ui.card().classes("w-full p-4"):
+            with ui.row().classes("w-full items-center justify-between flex-wrap gap-4 mb-2"):
+                ui.label("Minimum Required Income to Relocate and Maintain Desired Lifestyle (Next 4 Quarters)").classes(
+                    "text-base font-semibold text-slate-800"
+                )
+
+                def on_income_type_change(e) -> None:
+                    if e.value is not None:
+                        state.affordability_income_type = str(e.value)
+                        render_affordability_analysis.refresh()
+
+                ui.select(
+                    options=AFFORDABILITY_INCOME_OPTIONS,
+                    value=state.affordability_income_type,
+                    label="Income Metric",
+                    on_change=on_income_type_change,
+                ).classes("w-72 bg-white")
+
+            income_fig = build_affordability_income_figure(
+                region_id=state.region_id,
+                state_abbr=state_abbr,
+                income_type=state.affordability_income_type,
+                annual_mortgage_rate_pct=mortgage_rate_pct,
+                annual_property_tax_pct=tax_rate_pct,
+            )
+            ui.plotly(income_fig).classes("w-full h-[430px]")
+
+        # Four Dependent Variable Affordability Tables
+        for dep_var, var_label in VARIABLE_OPTIONS.items():
+            best_model, status_msg, columns, rows = build_affordability_table_data(
+                region_id=state.region_id,
+                state_abbr=state_abbr,
+                dependent_variable=dep_var,
+                annual_mortgage_rate_pct=mortgage_rate_pct,
+                annual_property_tax_pct=tax_rate_pct,
+            )
+            with ui.card().classes("w-full p-4"):
+                with ui.row().classes("w-full justify-between items-center flex-wrap gap-2 mb-2"):
+                    ui.label(var_label).classes("text-base font-semibold text-slate-800")
+                    if best_model:
+                        ui.label(f"Best Model: {best_model}").classes(
+                            "text-xs font-medium text-slate-500"
+                        )
+
+                if status_msg is not None:
+                    ui.label(status_msg).classes("text-sm text-amber-800 italic")
+                else:
+                    ui.table(
+                        columns=columns,
+                        rows=rows,
+                        row_key="_row_id",
+                    ).props("flat bordered hide-bottom").classes("w-full")
+
+        # Bottom Methodology Write-Up
+        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
+            ui.label("Methodology: Monthly Home Payment & Minimum Income Estimation").classes(
+                "text-sm font-bold text-slate-800 mb-2"
+            )
+            with ui.column().classes("w-full gap-2.5 text-xs text-slate-600 leading-relaxed"):
+                ui.label(
+                    "For home purchase series (Condo / Co-op and Single Family Homes), the Estimated Monthly Payment "
+                    "combines four components derived from each quarter's forecasted home price (P):"
+                )
+
+                with ui.column().classes("w-full gap-1.5 pl-4"):
+                    ui.label(
+                        "(1) Monthly Principal & Interest on a 30-year (360-month) fixed-rate loan assuming a 20% "
+                        "down payment (loan principal = 0.80 × P) using the latest Freddie Mac 30-Year Fixed Rate "
+                        "Mortgage Average (MORTGAGE30US) divided by 12."
+                    )
+                    ui.label(
+                        "(2) Estimated Monthly Property Taxes, computed from the state-level 2025 effective property "
+                        "tax rate (property_tax_rate_percent_2025 from state_mappings) applied to the forecasted home "
+                        "price and divided by 12."
+                    )
+                    ui.label(
+                        "(3) Monthly Maintenance & Utilities, estimated at 1.5% of the forecasted home price annually "
+                        "(0.015 × P / 12)."
+                    )
+                    ui.label(
+                        "(4) Monthly HOA Fees, using the user-specified Condo/Co-Op HOA fee for Condo / Co-op Home "
+                        "Prices and the Single Family HOA fee for Single Family Home Prices."
+                    )
+
+                ui.label(
+                    "For both home purchases and monthly rentals, Minimum After-Tax Income is calculated by adding "
+                    "user-specified monthly Fixed Costs to the monthly housing payment (or forecasted monthly rent) "
+                    "and dividing by the remaining after-tax budget share: 1 − (Retirement % + Everything Else %) / 100."
+                )
+
+                ui.label(
+                    "Estimated Minimum Pre-Tax Income is then solved numerically from annualized Minimum After-Tax "
+                    "Income (12×) using 2026 Federal and State progressive income tax brackets and standard deductions "
+                    "for the selected metro's state and filing status (Single or Married Filing Jointly), plus 2026 "
+                    "FICA employee payroll taxes (6.2% Social Security up to the $184,500 per-earner wage cap, 1.45% "
+                    "base Medicare on all wages, and 0.9% Additional Medicare above $200,000 Single or $250,000 Married "
+                    "Filing Jointly), excluding local municipal income taxes."
+                )
+
+                ui.label(
+                    "On the Estimated Minimum Pre-Tax Income chart, the three horizontal reference lines display 2025 "
+                    "median pre-tax annual incomes from the U.S. Census Bureau 2025 American Community Survey (ACS) "
+                    "1-Year Estimates Subject Table S1901 for Married-Couple Families "
+                    "(married_couple_families_median_income_dollars_est), All Households "
+                    "(households_median_income_dollars_est), and Nonfamily Households "
+                    "(nonfamily_households_median_income_dollars_est), matched to the selected metro area by "
+                    "area_fips_code."
+                )
 
 
 def build_affordability_table_data(
@@ -2379,201 +2621,6 @@ def render_compare_metros() -> None:
                     ui.table(columns=i_cols, rows=i_rows, row_key="period").props(
                         "flat bordered dense hide-bottom"
                     ).classes("w-full")
-
-
-@ui.refreshable
-def render_affordability_analysis() -> None:
-    """Renders the Lifestyle Affordability tab for the currently selected metro and budget parameters."""
-    meta = METRO_LOOKUP.get(state.region_id, {})
-    city_name = str(meta.get("city", "")).strip()
-    state_abbr = str(meta.get("state", "")).strip()
-    city_label = CITY_OPTIONS.get(state.region_id, str(state.region_id))
-
-    tax_info = repo.get_state_property_tax(state_abbr)
-    mortgage_info = repo.get_latest_mortgage_rate()
-    income_tax_schedule = repo.get_tax_schedule(state_abbr, state.filing_status)
-
-    tax_rate_pct = tax_info["property_tax_rate_percent_2025"] if tax_info else None
-    tax_city = tax_info["property_tax_city"] if tax_info else None
-    mortgage_rate_pct = mortgage_info["rate_percent"] if mortgage_info else None
-    mortgage_date = mortgage_info["date"] if mortgage_info else None
-    filing_label = FILING_STATUS_OPTIONS.get(state.filing_status, state.filing_status)
-
-    remaining_income_pct = 100.0 - (
-        state.retirement_contribution_pct + state.everything_else_pct
-    )
-
-    with ui.column().classes("w-full gap-4"):
-        # Context & Assumptions Summary Card
-        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
-            with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
-                ui.label(
-                    f"Lifestyle Affordability — {city_label}"
-                ).classes("text-base font-bold text-slate-800")
-
-                rate_parts = []
-                if mortgage_rate_pct is not None:
-                    rate_parts.append(
-                        f"30-Yr Fixed Mortgage (MORTGAGE30US as of {mortgage_date}): {mortgage_rate_pct:.3f}%"
-                    )
-                if tax_rate_pct is not None:
-                    rate_parts.append(
-                        f"2025 Property Tax Rate ({state_abbr}): {tax_rate_pct:.3f}%"
-                    )
-                ui.label("  |  ".join(rate_parts)).classes(
-                    "text-xs font-semibold text-blue-700"
-                )
-
-            tax_summary_str = (
-                f"Filing Status: {filing_label} (2026 Federal Std. Ded.: "
-                f"${income_tax_schedule['fed_standard_deduction']:,.0f}, "
-                f"{state_abbr} Std. Ded.: ${income_tax_schedule['state_standard_deduction']:,.0f})"
-                if income_tax_schedule is not None
-                else f"Filing Status: {filing_label} (Tax Tables Not Loaded)"
-            )
-
-            ui.label(
-                f"Active Monthly Budget Parameters — Fixed Costs: ${state.debt_repayment_amt:,.2f}/mo  |  "
-                f"Roth Retirement / Savings: {state.retirement_contribution_pct:.1f}%  |  "
-                f"Everything Else: {state.everything_else_pct:.1f}%  |  "
-                f"Available Housing + Fixed-Cost Share: {remaining_income_pct:.1f}%  |  "
-                f"{tax_summary_str}  |  "
-                f"Condo/Co-Op HOA: ${state.condo_hoa_fee_amt:,.2f}/mo  |  "
-                f"Single Family HOA: ${state.single_family_hoa_fee_amt:,.2f}/mo"
-            ).classes("text-xs text-slate-600 mt-1")
-
-            if tax_info is not None:
-                if city_name.lower() != tax_city.lower():
-                    with ui.card().classes(
-                        "w-full bg-amber-50 border border-amber-200 shadow-none px-3 py-2 mt-2"
-                    ):
-                        ui.label(
-                            f"Property Tax Reference Note: Property tax rates are matched by state ({state_abbr}). "
-                            f"Because {city_name} is not the state benchmark municipality in state_mappings, "
-                            f"this analysis uses the {state_abbr} rate of {tax_rate_pct:.3f}% derived from "
-                            f"{tax_city}, {state_abbr}."
-                        ).classes("text-xs text-amber-900")
-                else:
-                    ui.label(
-                        f"Property Tax Reference Note: Matched to {state_abbr}; the benchmark city "
-                        f"({tax_city}, {state_abbr}, {tax_rate_pct:.3f}%) matches the selected metro."
-                    ).classes("text-xs text-slate-500 mt-1")
-
-            if remaining_income_pct <= 0:
-                with ui.card().classes(
-                    "w-full bg-red-50 border border-red-200 shadow-none px-3 py-2 mt-2"
-                ):
-                    ui.label(
-                        "Warning: Roth Retirement / Savings (%) plus Everything Else (%) is 100% or greater, "
-                        "leaving no remaining after-tax income share for housing and fixed costs."
-                    ).classes("text-xs font-medium text-red-800")
-
-        # Income Trajectory Line Chart Card
-        with ui.card().classes("w-full p-4"):
-            with ui.row().classes("w-full items-center justify-between flex-wrap gap-4 mb-2"):
-                ui.label("Minimum Required Income to Relocate and Maintain Desired Lifestyle (Next 4 Quarters)").classes(
-                    "text-base font-semibold text-slate-800"
-                )
-
-                def on_income_type_change(e) -> None:
-                    if e.value is not None:
-                        state.affordability_income_type = str(e.value)
-                        render_affordability_analysis.refresh()
-
-                ui.select(
-                    options=AFFORDABILITY_INCOME_OPTIONS,
-                    value=state.affordability_income_type,
-                    label="Income Metric",
-                    on_change=on_income_type_change,
-                ).classes("w-72 bg-white")
-
-            income_fig = build_affordability_income_figure(
-                region_id=state.region_id,
-                state_abbr=state_abbr,
-                income_type=state.affordability_income_type,
-                annual_mortgage_rate_pct=mortgage_rate_pct,
-                annual_property_tax_pct=tax_rate_pct,
-            )
-            ui.plotly(income_fig).classes("w-full h-[430px]")
-
-        # Four Dependent Variable Affordability Tables
-        for dep_var, var_label in VARIABLE_OPTIONS.items():
-            best_model, status_msg, columns, rows = build_affordability_table_data(
-                region_id=state.region_id,
-                state_abbr=state_abbr,
-                dependent_variable=dep_var,
-                annual_mortgage_rate_pct=mortgage_rate_pct,
-                annual_property_tax_pct=tax_rate_pct,
-            )
-            with ui.card().classes("w-full p-4"):
-                with ui.row().classes("w-full justify-between items-center flex-wrap gap-2 mb-2"):
-                    ui.label(var_label).classes("text-base font-semibold text-slate-800")
-                    if best_model:
-                        ui.label(f"Best Model: {best_model}").classes(
-                            "text-xs font-medium text-slate-500"
-                        )
-
-                if status_msg is not None:
-                    ui.label(status_msg).classes("text-sm text-amber-800 italic")
-                else:
-                    ui.table(
-                        columns=columns,
-                        rows=rows,
-                        row_key="_row_id",
-                    ).props("flat bordered hide-bottom").classes("w-full")
-
-        # Bottom Methodology Write-Up
-        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
-            ui.label("Methodology: Monthly Home Payment & Minimum Income Estimation").classes(
-                "text-sm font-bold text-slate-800 mb-2"
-            )
-            with ui.column().classes("w-full gap-2.5 text-xs text-slate-600 leading-relaxed"):
-                ui.label(
-                    "For home purchase series (Condo / Co-op and Single Family Homes), the Estimated Monthly Payment "
-                    "combines four components derived from each quarter's forecasted home price (P):"
-                )
-
-                with ui.column().classes("w-full gap-1.5 pl-4"):
-                    ui.label(
-                        "(1) Monthly Principal & Interest on a 30-year (360-month) fixed-rate loan assuming a 20% "
-                        "down payment (loan principal = 0.80 × P) using the latest Freddie Mac 30-Year Fixed Rate "
-                        "Mortgage Average (MORTGAGE30US) divided by 12."
-                    )
-                    ui.label(
-                        "(2) Estimated Monthly Property Taxes, computed from the state-level 2025 effective property "
-                        "tax rate (property_tax_rate_percent_2025 from state_mappings) applied to the forecasted home "
-                        "price and divided by 12."
-                    )
-                    ui.label(
-                        "(3) Monthly Maintenance & Utilities, estimated at 1.5% of the forecasted home price annually "
-                        "(0.015 × P / 12)."
-                    )
-                    ui.label(
-                        "(4) Monthly HOA Fees, using the user-specified Condo/Co-Op HOA fee for Condo / Co-op Home "
-                        "Prices and the Single Family HOA fee for Single Family Home Prices."
-                    )
-
-                ui.label(
-                    "For both home purchases and monthly rentals, Minimum After-Tax Income is calculated by adding "
-                    "user-specified monthly Fixed Costs to the monthly housing payment (or forecasted monthly rent) "
-                    "and dividing by the remaining after-tax budget share: 1 − (Retirement % + Everything Else %) / 100."
-                )
-
-                ui.label(
-                    "Estimated Minimum Pre-Tax Income is then solved numerically from annualized Minimum After-Tax "
-                    "Income (12×) using 2026 Federal and State progressive income tax brackets and standard deductions "
-                    "for the selected metro's state and filing status (Single or Married Filing Jointly), plus 2026 "
-                    "FICA employee payroll taxes (6.2% Social Security up to the $184,500 per-earner wage cap, 1.45% "
-                    "base Medicare on all wages, and 0.9% Additional Medicare above $200,000 Single or $250,000 Married "
-                    "Filing Jointly), excluding local municipal income taxes."
-                )
-
-                ui.label(
-                    "On the Estimated Minimum Pre-Tax Income chart, the horizontal dashed benchmark line displays the "
-                    "single-wage estimated average annual pre-tax income (52 × average weekly wage) for the selected "
-                    "MSA, computed from the most recent two quarters with valid employment levels and weekly wages in "
-                    "BLS QCEW for Private Employers across all industries (industry_code = 10)."
-                )
 
 
 @ui.refreshable

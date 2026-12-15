@@ -281,7 +281,7 @@ class HousingRepository:
         self.predictions_db: str = cfg["DATABASE"]["prediction_database_path"]
         self._fred_lookup: dict[str, str] | None = None
         self._tax_cache: dict | None = None
-        self._qcew_income_cache: dict[int, dict] | None = None
+        self._acs_median_income_cache: dict[int, dict] | None = None
 
     def get_fred_lookup(self) -> dict[str, str]:
         """Load and cache fred_code -> title mappings from fred_info in housing_data.db."""
@@ -611,97 +611,88 @@ class HousingRepository:
             "effective_tax_rate_pct": effective_tax_rate_pct,
         }
     
-    def _load_qcew_income_cache(self) -> dict[int, dict]:
-        """Compute and cache single-wage estimated annual pre-tax income per region_id from QCEW."""
-        if self._qcew_income_cache is not None:
-            return self._qcew_income_cache
+    def _load_acs_median_income_cache(self) -> dict[int, dict]:
+        """Load and cache 2025 ACS 1-Year Estimates Subject Table S1901 median incomes per region_id."""
+        if self._acs_median_income_cache is not None:
+            return self._acs_median_income_cache
 
         with sqlite3.connect(self.housing_db) as conn:
             metros_df = pd.read_sql_query(
                 """
-                SELECT region_id, city, state, TRIM(CAST(qcew_msa_code AS TEXT)) AS qcew_msa_code
+                SELECT region_id, city, state, TRIM(CAST(area_fips_code AS TEXT)) AS area_fips_code
                 FROM metro_mappings
-                WHERE qcew_msa_code IS NOT NULL
+                WHERE area_fips_code IS NOT NULL
+                  AND TRIM(CAST(area_fips_code AS TEXT)) != ''
                 """,
                 conn,
             )
-            qcew_df = pd.read_sql_query(
+            acs_df = pd.read_sql_query(
                 """
-                SELECT TRIM(CAST(area_fips AS TEXT)) AS area_fips,
-                       date,
-                       month1_emplvl,
-                       month2_emplvl,
-                       month3_emplvl,
-                       avg_wkly_wage
-                FROM qcew
-                WHERE TRIM(own_title) = 'Private'
-                  AND TRIM(CAST(industry_code AS TEXT)) = '10'
-                  AND avg_wkly_wage IS NOT NULL
-                  AND avg_wkly_wage > 0
+                SELECT TRIM(CAST(area_fips_code AS TEXT)) AS area_fips_code,
+                       geo_id,
+                       name,
+                       households_median_income_dollars_est,
+                       married_couple_families_median_income_dollars_est,
+                       nonfamily_households_median_income_dollars_est
+                FROM acs_s1901_2025
+                WHERE area_fips_code IS NOT NULL
+                  AND TRIM(CAST(area_fips_code AS TEXT)) != ''
                 """,
                 conn,
             )
 
-        if metros_df.empty or qcew_df.empty:
-            self._qcew_income_cache = {}
-            return self._qcew_income_cache
+        if metros_df.empty or acs_df.empty:
+            self._acs_median_income_cache = {}
+            return self._acs_median_income_cache
 
-        qcew_df["dt"] = pd.to_datetime(qcew_df["date"], errors="coerce")
-        qcew_df = qcew_df.dropna(subset=["dt"]).sort_values("dt").reset_index(drop=True)
-        qcew_df["quarter_label"] = qcew_df["dt"].apply(lambda d: f"{d.year} Q{d.quarter}")
-        qcew_df["avg_qtr_emplvl"] = (
-            qcew_df["month1_emplvl"].fillna(0.0).astype(float)
-            + qcew_df["month2_emplvl"].fillna(0.0).astype(float)
-            + qcew_df["month3_emplvl"].fillna(0.0).astype(float)
-        ) / 3.0
+        metros_df["fips_clean"] = metros_df["area_fips_code"].astype(str).str.strip().str.zfill(5)
+        acs_df["fips_clean"] = acs_df["area_fips_code"].astype(str).str.strip().str.zfill(5)
+        acs_df = acs_df.drop_duplicates(subset=["fips_clean"], keep="first")
+
+        merged = pd.merge(
+            metros_df,
+            acs_df,
+            on="fips_clean",
+            how="inner",
+        )
+
+        def _to_float_or_none(val: object) -> float | None:
+            if val is None or pd.isna(val):
+                return None
+            try:
+                f_val = float(val)
+                return f_val if pd.notna(f_val) else None
+            except (TypeError, ValueError):
+                return None
 
         cache: dict[int, dict] = {}
-        for _, m_row in metros_df.iterrows():
-            rid = int(m_row["region_id"])
-            msa_code = str(m_row["qcew_msa_code"]).strip()
-            sub = qcew_df[qcew_df["area_fips"] == msa_code].sort_values("dt")
-            if sub.empty:
-                continue
-
-            # Inspect the latest 4 quarters so we use recent wages and valid employment levels
-            recent_window = sub.tail(4)
-            valid_emp = recent_window[recent_window["avg_qtr_emplvl"] > 0.0].tail(2)
-
-            if len(valid_emp) == 2:
-                selected = valid_emp
-                total_emp = float(selected["avg_qtr_emplvl"].sum())
-                weighted_wkly = (
-                    float((selected["avg_wkly_wage"].astype(float) * selected["avg_qtr_emplvl"]).sum())
-                    / total_emp
-                )
-                is_weighted = True
-            else:
-                selected = recent_window.tail(2)
-                weighted_wkly = float(selected["avg_wkly_wage"].astype(float).mean())
-                is_weighted = False
-
-            quarters_used = selected["quarter_label"].tolist()
-            quarters_str = " & ".join(quarters_used)
-            annual_income = weighted_wkly * 52.0
-
+        for _, row in merged.iterrows():
+            rid = int(row["region_id"])
             cache[rid] = {
                 "region_id": rid,
-                "city": str(m_row["city"]).strip(),
-                "state": str(m_row["state"]).strip(),
-                "qcew_msa_code": msa_code,
-                "quarters": quarters_used,
-                "quarters_label": quarters_str,
-                "is_employment_weighted": is_weighted,
-                "avg_weekly_wage": weighted_wkly,
-                "annual_pre_tax_income": annual_income,
+                "city": str(row["city"]).strip(),
+                "state": str(row["state"]).strip(),
+                "area_fips_code": str(row["fips_clean"]),
+                "geo_id": str(row["geo_id"]).strip() if pd.notna(row["geo_id"]) else "",
+                "acs_area_name": str(row["name"]).strip() if pd.notna(row["name"]) else "",
+                "source_label": "2025 ACS 1-Year Estimates Subject Table S1901",
+                "households_median_income": _to_float_or_none(
+                    row["households_median_income_dollars_est"]
+                ),
+                "married_couple_families_median_income": _to_float_or_none(
+                    row["married_couple_families_median_income_dollars_est"]
+                ),
+                "nonfamily_households_median_income": _to_float_or_none(
+                    row["nonfamily_households_median_income_dollars_est"]
+                ),
             }
 
-        self._qcew_income_cache = cache
-        return self._qcew_income_cache
+        self._acs_median_income_cache = cache
+        return self._acs_median_income_cache
 
-    def get_qcew_estimated_annual_income(self, region_id: int) -> dict | None:
-        """Return QCEW Private Employers (all industries) single-wage annual pre-tax income for region_id."""
-        cache = self._load_qcew_income_cache()
+    def get_acs_median_incomes(self, region_id: int) -> dict | None:
+        """Return 2025 ACS 1-Year Estimates Subject Table S1901 median incomes matched on area_fips_code."""
+        cache = self._load_acs_median_income_cache()
         return cache.get(int(region_id))
 
     def get_latest_mortgage_rate(self) -> dict | None:
