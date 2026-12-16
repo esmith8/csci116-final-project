@@ -121,6 +121,21 @@ def clamp_historical_quarters() -> int:
     state.historical_quarters = max(0, min(int(state.historical_quarters), max_quarters))
     return max_quarters
 
+def format_year_ranges(years: list[int]) -> str:
+    """Format integer years into compact contiguous ranges (e.g., '2000–2009, 2024')."""
+    if not years:
+        return ""
+    sorted_yrs = sorted(set(int(y) for y in years))
+    ranges: list[str] = []
+    start = prev = sorted_yrs[0]
+    for yr in sorted_yrs[1:]:
+        if yr == prev + 1:
+            prev = yr
+        else:
+            ranges.append(f"{start}–{prev}" if start != prev else str(start))
+            start = prev = yr
+    ranges.append(f"{start}–{prev}" if start != prev else str(start))
+    return ", ".join(ranges)
 
 def format_history_readout(quarters: int, max_quarters: int) -> str:
     years = quarters / 4.0
@@ -2316,8 +2331,8 @@ def render_welcome_tab(
                     "As a young professional currently renting and working in the Washington, D.C. "
                     "metropolitan area, I know for certain that D.C. will not be my 'forever home.' "
                     "Although I am privileged to have an excellent work environment and access to "
-                    "numerous remarkable places and activities—such as Shenandoah National Park and the "
-                    "Smithsonian museums—I have an innate desire for new, interesting experiences that shall be "
+                    "numerous remarkable places and activities—such as Shenandoah National Park, the "
+                    "National Mall, and Old Town Alexandria—I have an innate desire for new, interesting experiences that shall be "
                     "realized within the next decade."
                 )
                 ui.label(
@@ -2737,32 +2752,20 @@ def render_compare_metros() -> None:
                             ).classes("w-full bg-white")
 
             # Historical & Forecast Trajectory Comparison Line Plot
-            # Historical & Forecast Trajectory Comparison Line Plot
             history_metric_options: dict[str, str] = {
                 "price": f"Historical & Forecasted {var_label}",
                 "population": "Total Population (Annual)",
                 "crime": "Total Crime per 100,000 (Annual)",
-                "rpp": "Regional Price Parities: All Items (Annual)",
                 "irpd": "Implicit Regional Price Deflator (Annual)",
+                "rpp": "Regional Price Parities: All Items (Annual)",
                 "delay": "Annual Delay Hours / Auto Commuter (Annual)",
                 "unemployment": "Unemployment Rate Average (Quarterly)",
             }
             if state.compare_history_metric not in history_metric_options:
                 state.compare_history_metric = "price"
 
-            @ui.refreshable
-            def render_compare_history_plot() -> None:
-                hist_fig = build_compare_history_figure(
-                    slot_region_ids=slot_region_ids,
-                    dependent_variable=state.dependent_variable,
-                    metric_key=state.compare_history_metric,
-                )
-                ui.plotly(hist_fig).classes("w-full h-[430px]")
-
             with ui.card().classes("w-full p-4"):
-                with ui.row().classes(
-                    "w-full items-center justify-between flex-wrap gap-4 mb-2"
-                ):
+                with ui.row().classes("w-full items-center justify-between flex-wrap gap-4 mb-2"):
                     ui.label("Historical & Forecast Trajectory Comparison").classes(
                         "text-base font-semibold text-slate-800"
                     )
@@ -2777,7 +2780,78 @@ def render_compare_metros() -> None:
                         value=state.compare_history_metric,
                         label="Comparison Metric",
                         on_change=on_history_metric_change,
-                    ).classes("w-96 bg-white")
+                    ).classes("w-80 bg-white")
+
+                @ui.refreshable
+                def render_compare_history_plot() -> None:
+                    hist_fig = build_compare_history_figure(
+                        slot_region_ids=slot_region_ids,
+                        dependent_variable=state.dependent_variable,
+                        metric_key=state.compare_history_metric,
+                    )
+                    ui.plotly(hist_fig).classes("w-full h-[430px]")
+
+                    if state.compare_history_metric == "crime":
+                        metros_data = COMPARE_DATASET.get("metros", {})
+                        fallback_notes: list[str] = []
+                        seen_rids: set[int] = set()
+
+                        def _format_fb_clause(years: list[int], target_pop_yr: str) -> str:
+                            yr_ranges = format_year_ranges(years)
+                            if len(years) == 1:
+                                return f"crime year {yr_ranges} uses the {target_pop_yr} population"
+                            return f"crime years {yr_ranges} use the {target_pop_yr} population"
+
+                        for idx, rid in enumerate(slot_region_ids):
+                            if rid in seen_rids:
+                                continue
+                            seen_rids.add(rid)
+
+                            m_info = metros_data.get(rid, {})
+                            earliest_fb_years = m_info.get("crime_earliest_fallback_years", [])
+                            latest_fb_years = m_info.get("crime_latest_fallback_years", [])
+                            if not earliest_fb_years and not latest_fb_years:
+                                continue
+
+                            city_base_label = CITY_OPTIONS.get(rid, f"Region {rid}")
+                            display_title = (
+                                f"{city_base_label} (Primary)" if idx == 0 else city_base_label
+                            )
+                            earliest_yr = m_info.get("earliest_pop_year")
+                            latest_yr = m_info.get("latest_pop_year")
+                            earliest_str = str(earliest_yr) if earliest_yr is not None else "N/A"
+                            latest_str = str(latest_yr) if latest_yr is not None else "N/A"
+                            pop_span_str = (
+                                earliest_str
+                                if earliest_str == latest_str
+                                else f"{earliest_str}–{latest_str}"
+                            )
+
+                            clauses: list[str] = []
+                            if earliest_fb_years:
+                                clauses.append(_format_fb_clause(earliest_fb_years, earliest_str))
+                            if latest_fb_years:
+                                clauses.append(_format_fb_clause(latest_fb_years, latest_str))
+
+                            fallback_notes.append(
+                                f"{display_title}: FRED population covers {pop_span_str} "
+                                f"({'; '.join(clauses)})"
+                            )
+
+                        if fallback_notes:
+                            with ui.card().classes(
+                                "w-full bg-amber-50 border border-amber-200 shadow-none px-3 py-2 mt-2"
+                            ):
+                                ui.label(
+                                    "Population Fallback Notice: For crime years without an exact FRED "
+                                    "metro population match, years after the latest available population "
+                                    "use the latest population, and all other unmatched years use the "
+                                    "earliest available population:"
+                                ).classes("text-xs font-semibold text-amber-900 mb-1")
+                                for note in fallback_notes:
+                                    ui.label(f"• {note}").classes(
+                                        "text-xs text-amber-900 leading-snug ml-2"
+                                    )
 
                 render_compare_history_plot()
 

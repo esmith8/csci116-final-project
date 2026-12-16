@@ -1294,16 +1294,35 @@ class HousingRepository:
                 )
 
                 population_series = list(pop_series_by_code.get(pop_code, []))
+                earliest_pop_year = population_series[0][0] if population_series else None
+                earliest_true_pop = population_series[0][1] if population_series else None
+                latest_pop_year = population_series[-1][0] if population_series else None
+                latest_true_pop = population_series[-1][1] if population_series else None
                 irpd_series = list(irpd_series_by_msa.get(area_fips, []))
 
                 crime_rate_series: list[tuple[int, float]] = []
+                crime_fallback_years: list[int] = []
+                crime_earliest_fallback_years: list[int] = []
+                crime_latest_fallback_years: list[int] = []
+
                 for yr, total_crimes in crime_annual_by_city.get((city_l, state_l), []):
-                    pop_thousands = pop_by_series_year.get(
-                        (pop_code, yr),
-                        latest_pop_by_series.get(pop_code),
-                    )
-                    if pop_thousands is not None and pop_thousands > 0:
-                        true_population = pop_thousands * 1000.0
+                    exact_pop_thousands = pop_by_series_year.get((pop_code, yr))
+                    has_exact_pop = exact_pop_thousands is not None and exact_pop_thousands > 0
+
+                    if has_exact_pop:
+                        true_population = exact_pop_thousands * 1000.0
+                    elif population_series:
+                        crime_fallback_years.append(yr)
+                        if latest_pop_year is not None and yr > latest_pop_year:
+                            true_population = latest_true_pop
+                            crime_latest_fallback_years.append(yr)
+                        else:
+                            true_population = earliest_true_pop
+                            crime_earliest_fallback_years.append(yr)
+                    else:
+                        true_population = None
+
+                    if true_population is not None and true_population > 0:
                         rate_per_100k = (total_crimes / true_population) * 100_000.0
                         crime_rate_series.append((yr, rate_per_100k))
 
@@ -1375,9 +1394,14 @@ class HousingRepository:
 
                 metro_metrics[rid] = {
                     "population_series": population_series,
+                    "earliest_pop_year": earliest_pop_year,
+                    "latest_pop_year": latest_pop_year,
                     "irpd_series": irpd_series,
                     "crime_latest": latest_crime,
                     "crime_series": crime_rate_series,
+                    "crime_fallback_years": crime_fallback_years,
+                    "crime_earliest_fallback_years": crime_earliest_fallback_years,
+                    "crime_latest_fallback_years": crime_latest_fallback_years,
                     "rpp_latest": latest_rpp,
                     "rpp_series": rpp_series,
                     "delay_latest": latest_delay,
