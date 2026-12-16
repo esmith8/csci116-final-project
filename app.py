@@ -3084,11 +3084,13 @@ with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0")
     ).classes("w-full")
 
 # --- Header & Navigation Tabs ---
-with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2"):
+with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2 no-wrap"):
     ui.button(icon="menu", on_click=left_drawer.toggle).props("flat round dense color=white")
     ui.image(APP_ICON_PATH).props("fit=contain no-spinner").classes("w-6 h-9 mr-2 shrink-0")
-    ui.label("U.S. Metro Housing Forecast & Affordability Dashboard").classes("text-lg font-bold mr-6")
-    with ui.tabs().classes("text-white") as tabs:
+    ui.label("U.S. Metro Housing Forecast & Affordability Dashboard").classes(
+        "text-base lg:text-lg font-bold mr-4 shrink-0"
+    )
+    with ui.tabs().classes("text-white flex-1 min-w-0") as tabs:
         welcome_tab = ui.tab("Welcome")
         viz_tab = ui.tab("Home/Rental Forecasts")
         compare_tab = ui.tab("Compare Metros")
@@ -3106,8 +3108,11 @@ NAVIGABLE_TABS: dict[str, ui.tab] = {
     "Citations": citations_tab,
 }
 
+# Allow horizontal scrolling on the page body
+ui.query("body").classes("overflow-x-auto")
+
 # --- Main Tab Panels ---
-with ui.tab_panels(tabs, value=welcome_tab).classes("w-full p-4"):
+with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
     with ui.tab_panel(welcome_tab):
         render_welcome_tab(tabs, NAVIGABLE_TABS)
 
