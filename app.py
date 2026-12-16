@@ -2207,7 +2207,9 @@ def render_welcome_tab(
         ),
         (
             "Model Analysis",
-            "Template: Describe the cross-metro best-model family counts and predictor appearance breakdowns.",
+            """This section displays how many times each model type achieved the best performance across all 62 cities for the home price or rental type currently selected in the sidebar.
+
+            It also tracks how frequently each predictor variable appeared in those winning models, where higher counts indicate greater usefulness across different metropolitan areas. You can view these predictors individually or grouped into broad thematic categories—such as Personal Consumption Expenditures, Housing / Rental factors, Electricity Sales and Prices, Employment and Wages, Traffic, and Regional Price Parities.""",
         ),
         (
             "Written Report",
