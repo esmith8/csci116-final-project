@@ -10,9 +10,9 @@ import os
 
 VARIABLE_OPTIONS: dict[str, str] = {
     "condo_co_op_home_price": "Condo / Co-op Home Price",
-    "single_family_home_price": "Single Family Home Price",
-    "single_family_rental_price": "Single Family Monthly Rent",
-    "multifamily_rental_price": "Multi Family Monthly Rent",
+    "single_family_home_price": "Single-Family Home Price",
+    "single_family_rental_price": "Single-Family Monthly Rent",
+    "multifamily_rental_price": "Multi-Family Monthly Rent",
 }
 
 VARIABLE_COLORS: dict[str, str] = {
@@ -1185,15 +1185,18 @@ def compute_benchmark_line_annotations(
             y_max = by1 + y_span * 0.05
 
         text_center_y = 0.5 * (by0 + by1)
+        min_line_px = 0.5 / n_cats if n_cats > 1 else 0.5
+        max_line_px = (n_cats - 0.5) / n_cats if n_cats > 1 else 0.5
+
         if x_anchor == "left":
             box_anchor_paper_x = px0
-            tip_paper_x = min(px1 - 0.02, px0 + 0.04)
+            tip_paper_x = min(px1 - 0.02, max(px0 + 0.04, min_line_px))
         elif x_anchor == "right":
             box_anchor_paper_x = px1
-            tip_paper_x = max(px0 + 0.02, px1 - 0.04)
+            tip_paper_x = max(px0 + 0.02, min(px1 - 0.04, max_line_px))
         else:
             box_anchor_paper_x = 0.5 * (px0 + px1)
-            tip_paper_x = box_anchor_paper_x
+            tip_paper_x = min(max_line_px, max(min_line_px, box_anchor_paper_x))
 
         box_yanchor = "bottom" if text_center_y > val else "top"
         box_edge_y = by0 if text_center_y > val else by1
@@ -1403,13 +1406,6 @@ def build_affordability_income_figure(
                 )
             )
 
-            fig.add_hline(
-                y=median_val,
-                line_width=1.8,
-                line_dash=dash_style,
-                line_color=line_color,
-            )
-
             active_benchmarks.append(
                 {
                     "value": median_val,
@@ -1518,7 +1514,7 @@ def render_affordability_analysis() -> None:
             ui.label(
                 f"Active Monthly Budget Parameters — Fixed Costs: ${state.debt_repayment_amt:,.2f}/mo  |  "
                 f"Roth Retirement / Savings: {state.retirement_contribution_pct:.1f}%  |  "
-                f"Everything Else: {state.everything_else_pct:.1f}%  |  "
+                f"Guilt-Free Spending: {state.everything_else_pct:.1f}%  |  "
                 f"Available Housing + Fixed-Cost Share: {remaining_income_pct:.1f}%  |  "
                 f"{tax_summary_str}  |  "
                 f"Condo/Co-Op HOA: ${state.condo_hoa_fee_amt:,.2f}/mo  |  "
@@ -1968,7 +1964,7 @@ def build_best_model_predictors_table(
             {"name": "coefficient", "label": "Coefficient", "field": "coefficient", "align": "left", "sortable": True},
             {"name": "coefficient_value", "label": "Coefficient Value", "field": "coefficient_value", "align": "right", "sortable": True},
             {"name": "std_error", "label": "Standard Error", "field": "std_error", "align": "right", "sortable": True},
-            {"name": "lags", "label": "Lags", "field": "lags", "align": "right", "sortable": True},
+            {"name": "lags", "label": "Lagged/Shifted Back By", "field": "lags", "align": "right", "sortable": True},
             {"name": "transformation", "label": "Transformation", "field": "transformation", "align": "left", "sortable": True},
         ]
         rows = repo.get_xreg_coefficients(region_id, dependent_variable, best_model)
@@ -1979,7 +1975,7 @@ def build_best_model_predictors_table(
             {"name": "variable", "label": "Variable", "field": "variable", "align": "left", "sortable": True},
             {"name": "pc", "label": "Principal Component", "field": "pc", "align": "left", "sortable": True},
             {"name": "loading", "label": "Loading", "field": "loading", "align": "right", "sortable": True},
-            {"name": "lag", "label": "Lag", "field": "lag", "align": "right", "sortable": True},
+            {"name": "lag", "label": "Lagged/Shifted Back By", "field": "lag", "align": "right", "sortable": True},
             {"name": "transformation", "label": "Transformation", "field": "transformation", "align": "left", "sortable": True},
         ]
         rows = repo.get_important_pc_loadings(region_id, dependent_variable, best_model)
@@ -1989,7 +1985,7 @@ def build_best_model_predictors_table(
     if "var" in model_lower:
         columns = [
             {"name": "variable", "label": "Variable", "field": "variable", "align": "left", "sortable": True},
-            {"name": "lag", "label": "Lag", "field": "lag", "align": "right", "sortable": True},
+            {"name": "lag", "label": "Lagged/Shifted Back By", "field": "lag", "align": "right", "sortable": True},
             {"name": "transformation", "label": "Transformation", "field": "transformation", "align": "left", "sortable": True},
         ]
         rows = repo.get_var_variables(region_id, dependent_variable, best_model)
@@ -2181,7 +2177,25 @@ def render_welcome_tab(
     subsequent_tabs: list[tuple[str, str]] = [
         (
             "Home/Rental Forecasts",
-            "Template: Describe how to inspect historical series, quarterly forecasts, model accuracy metrics, and best-model predictors for a selected metro area.",
+            """This section displays the forecasts from all models for the current Primary Metro area selected in the sidebar.
+            The forecasts from the model with the best train/test performance is highlighted and starred alongside the forecasts from all the other models.
+            Each model was initially trained on data leading up to 2025 Q3 and evaluated on the relevant test set using home price/rental values from 2025 Q4 to 2026 Q3.
+
+            The five performance metrics used to evaluate each model are:
+            1. Root Mean Square Error (RMSE)
+            2. Mean Absolute Error (MAE)
+            3. Mean Logarithmic Square Error (MSLE)
+            4. Symmetric Mean Absolute Percentage Erro (sMAPE)
+            5. Mean Absolute Scaled Error (MASE)
+            
+            The best model for a given home/rental price and city was determined using the following process: if a model has the best performance for at least 3 metrics, then it is considered the best by default.
+            Otherwise, if there is a tie the model with the lowest sMAPE value is chosen as the best. This is because sMAPE is harsher toward under-forecasts, which would otherwise lead to lower income estimates when analyzing affordability (overestimtaing is preferred to underestimating).
+            
+            Additionally, if the best model was based directly on predictors (such as Regression with ARIMA errors and Vector Auto Regression), those variables are displayed alongside its associated lag and transformation type. Some datasets ended in 2024, so some variables were lagged/shifted back by 10 or more quarters to be used alongside more recent data from 2026.
+            Most variables were first-differenced if they were originally determined to be not stationary based on the KPSS Unit Root test, although the growth rate transformation was used for Real GDP.
+            
+            If the best model was trained on principal components (such as the Dynamic Factor Model and Neural Network Autoregressive Model), the three variables with the largest contribution (loading) for each of the included principal components are shown with their loading values, number of quarters shifted back by, and any transformations applied.
+            """,
         ),
         (
             "Compare Metros",
@@ -2197,11 +2211,11 @@ def render_welcome_tab(
         ),
         (
             "Written Report",
-            "Template: Describe the written forecast summaries and analytical findings.",
+            "This section contains the final written report for this project, which contains a rehashing of the earlier motivation/purpose, data collected, models used, and key/interesting takeaways.",
         ),
         (
             "Citations",
-            "Template: Describe the data sources, modeling assumptions, and analytical disclaimers.",
+            "This section contains the links to all of the data and information sources used in this project.",
         ),
     ]
 
@@ -2222,9 +2236,9 @@ def render_welcome_tab(
                 (
                     "Instead of covering a single home price, forecasts now cover four core housing segments: "
                     "condo/co-op home prices, single-family home prices, single-family monthly rent, "
-                    "and multifamily monthly rent.",
+                    "and multi-family monthly rent.",
                     [
-                        "This broadens the tool's usefulness across all life stages, accommodating household "
+                        "This broadens the tool's usefulness across all life stages, accommodating different priorities and household "
                         "structures ranging from single individuals (such as myself) to roommates to "
                         "married families with dependents.",
                         "Based on forecasts across the four major home/rental options and user-specified monthly budget parameters, the "
@@ -2275,7 +2289,7 @@ def render_welcome_tab(
                 )
                 ui.label(
                     "While my initial purpose was certainly accomplished, I discovered several additional "
-                    "uses for this project during development:"
+                    "uses and features for this project during development, which include:"
                 )
 
                 with ui.column().classes("w-full gap-2 pl-2"):
@@ -2296,7 +2310,7 @@ def render_welcome_tab(
             ui.label("User Guide + Navigation").classes("text-xl font-bold text-slate-800 mb-2")
             ui.separator().classes("mb-3")
             ui.label(
-                "Template: Add an overview of the sidebar inputs and click any tab heading below to jump directly to that section."
+                "This dashboard contains a lot of information to explore and understand. This section is designed to provide a high-level overview on the purpose of each section and the features it has to offer."
             ).classes("text-sm text-slate-600 mb-4")
 
             with ui.column().classes("w-full gap-4"):

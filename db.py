@@ -261,6 +261,17 @@ def parse_predictor_string(raw_name: str, fred_lookup: dict[str, str]) -> tuple[
 
     return display_name, lag_val, transformation
 
+def format_lag_quarters(lag: int | float | None) -> str:
+    """Format lag in quarters as '1 Qtr' or 'X Qtrs', leaving 0 or NA blank."""
+    if lag is None or pd.isna(lag):
+        return ""
+    lag_int = int(lag)
+    if lag_int == 0:
+        return ""
+    if lag_int == 1:
+        return "1 Qtr"
+    return f"{lag_int} Qtrs"
+
 
 def get_matching_consolidation_categories(final_name: str) -> list[str]:
     """Return all consolidation categories matching standalone words/phrases in lowercased final_name."""
@@ -822,7 +833,7 @@ class HousingRepository:
                     "coefficient": display_name,
                     "coefficient_value": round(float(r["coefficient_value"]), 6),
                     "std_error": round(float(r["std_error"]), 6),
-                    "lags": lag_val,
+                    "lags": format_lag_quarters(lag_val),
                     "transformation": transformation,
                 }
             )
@@ -861,7 +872,7 @@ class HousingRepository:
                 {
                     "_row_id": f"var_{idx}",
                     "variable": display_name,
-                    "lag": lag_val,
+                    "lag": format_lag_quarters(lag_val),
                     "transformation": transformation,
                 }
             )
@@ -908,7 +919,7 @@ class HousingRepository:
                     "variable": display_name,
                     "pc": str(r["pc"]),
                     "loading": round(float(r["loading"]), 6),
-                    "lag": lag_val,
+                    "lag": format_lag_quarters(lag_val),
                     "transformation": transformation,
                 }
             )
