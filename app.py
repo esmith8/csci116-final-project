@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from pathlib import Path
 import textwrap
 from nicegui import ui
 import pandas as pd
@@ -6,6 +7,8 @@ import plotly.express as px
 import plotly.graph_objects as go
 from db import HousingRepository
 import os
+
+APP_ICON_PATH = Path(__file__).resolve().parent / "public_domain_vector.svg"
 
 
 VARIABLE_OPTIONS: dict[str, str] = {
@@ -2174,50 +2177,89 @@ def render_welcome_tab(
     tab_targets: dict[str, ui.tab],
 ) -> None:
     """Renders the Welcome tab with templated Purpose, clickable User Guide + Navigation, and Source Code."""
-    subsequent_tabs: list[tuple[str, str]] = [
+    subsequent_tabs: list[tuple[str, list[str]]] = [
         (
             "Home/Rental Forecasts",
-            """This section displays the forecasts from all models for the current Primary Metro area selected in the sidebar.
-            The forecasts from the model with the best train/test performance is highlighted and starred alongside the forecasts from all the other models.
-            Each model was initially trained on data leading up to 2025 Q3 and evaluated on the relevant test set using home price/rental values from 2025 Q4 to 2026 Q3.
-
-            The five performance metrics used to evaluate each model are:
-            1. Root Mean Square Error (RMSE)
-            2. Mean Absolute Error (MAE)
-            3. Mean Logarithmic Square Error (MSLE)
-            4. Symmetric Mean Absolute Percentage Erro (sMAPE)
-            5. Mean Absolute Scaled Error (MASE)
-            
-            The best model for a given home/rental price and city was determined using the following process: if a model has the best performance for at least 3 metrics, then it is considered the best by default.
-            Otherwise, if there is a tie the model with the lowest sMAPE value is chosen as the best. This is because sMAPE is harsher toward under-forecasts, which would otherwise lead to lower income estimates when analyzing affordability (overestimtaing is preferred to underestimating).
-            
-            Additionally, if the best model was based directly on predictors (such as Regression with ARIMA errors and Vector Auto Regression), those variables are displayed alongside its associated lag and transformation type. Some datasets ended in 2024, so some variables were lagged/shifted back by 10 or more quarters to be used alongside more recent data from 2026.
-            Most variables were first-differenced if they were originally determined to be not stationary based on the KPSS Unit Root test, although the growth rate transformation was used for Real GDP.
-            
-            If the best model was trained on principal components (such as the Dynamic Factor Model and Neural Network Autoregressive Model), the three variables with the largest contribution (loading) for each of the included principal components are shown with their loading values, number of quarters shifted back by, and any transformations applied.
-            """,
+            [
+                (
+                    "This section displays the forecasts from all models for the current Primary Metro area "
+                    "selected in the sidebar. The forecasts from the model with the best train/test performance "
+                    "is highlighted and starred alongside the forecasts from all the other models. Each model "
+                    "was initially trained on data leading up to 2025 Q3 and evaluated on the relevant test set "
+                    "using home price/rental values from 2025 Q4 to 2026 Q3."
+                ),
+                (
+                    "The five performance metrics used to evaluate each model are:\n"
+                    "1. Root Mean Square Error (RMSE)\n"
+                    "2. Mean Absolute Error (MAE)\n"
+                    "3. Mean Logarithmic Square Error (MSLE)\n"
+                    "4. Symmetric Mean Absolute Percentage Error (sMAPE)\n"
+                    "5. Mean Absolute Scaled Error (MASE)"
+                ),
+                (
+                    "The best model for a given home/rental price and city was determined using the following "
+                    "process: if a model has the best performance for at least 3 metrics, then it is considered "
+                    "the best by default. Otherwise, if there is a tie the model with the lowest sMAPE value "
+                    "is chosen as the best. This is because sMAPE is harsher toward under-forecasts, which "
+                    "would otherwise lead to lower income estimates when analyzing affordability (overestimating "
+                    "is preferred to underestimating)."
+                ),
+                (
+                    "Additionally, if the best model was based directly on predictors (such as Regression with "
+                    "ARIMA errors and Vector Auto Regression), those variables are displayed alongside their "
+                    "associated lag and transformation type. Some datasets ended in 2024, so some variables "
+                    "were lagged/shifted back by 10 or more quarters to be used alongside more recent data from "
+                    "2026. Most variables were first-differenced if they were originally determined to be not "
+                    "stationary based on the KPSS Unit Root test, although the growth rate transformation was "
+                    "used for Real GDP."
+                ),
+                (
+                    "If the best model was trained on principal components (such as the Dynamic Factor Model "
+                    "and Neural Network Autoregressive Model), the three variables with the largest "
+                    "contribution (loading) for each of the included principal components are shown with their "
+                    "loading values, number of quarters shifted back by, and any transformations applied."
+                ),
+            ],
         ),
         (
             "Compare Metros",
-            "Template: Describe how to compare housing and rental price trajectories across multiple metropolitan areas.",
+            [
+                "Template: Describe how to compare housing and rental price trajectories across multiple metropolitan areas."
+            ],
         ),
         (
             "Lifestyle Affordability",
-            "Template: Describe how monthly housing payments, minimum after-tax income, and estimated minimum pre-tax income are computed from the sidebar budget inputs.",
+            [
+                "Template: Describe how monthly housing payments, minimum after-tax income, and estimated minimum pre-tax income are computed from the sidebar budget inputs."
+            ],
         ),
         (
             "Model Analysis",
-            """This section displays how many times each model type achieved the best performance across all 62 cities for the home price or rental type currently selected in the sidebar.
-
-            It also tracks how frequently each predictor variable appeared in those winning models, where higher counts indicate greater usefulness across different metropolitan areas. You can view these predictors individually or grouped into broad thematic categories—such as Personal Consumption Expenditures, Housing / Rental factors, Electricity Sales and Prices, Employment and Wages, Traffic, and Regional Price Parities.""",
+            [
+                (
+                    "This section displays how many times each model type achieved the best performance across "
+                    "all 62 cities for the home price or rental type currently selected in the sidebar."
+                ),
+                (
+                    "It also tracks how frequently each predictor variable appeared in those winning models, "
+                    "where higher counts indicate greater usefulness across different metropolitan areas. You "
+                    "can view these predictors individually or grouped into broad thematic categories—such as "
+                    "Personal Consumption Expenditures, Housing / Rental factors, Electricity Sales and Prices, "
+                    "Employment and Wages, Traffic, and Regional Price Parities."
+                ),
+            ],
         ),
         (
             "Written Report",
-            "This section contains the final written report for this project, which contains a rehashing of the earlier motivation/purpose, data collected, models used, and key/interesting takeaways.",
+            [
+                "This section contains the final written report for this project, which contains a rehashing of the earlier motivation/purpose, data collected, models used, and key/interesting takeaways."
+            ],
         ),
         (
             "Citations",
-            "This section contains the links to all of the data and information sources used in this project.",
+            [
+                "This section contains the links to all of the data and information sources used in this project."
+            ],
         ),
     ]
 
@@ -2316,7 +2358,7 @@ def render_welcome_tab(
             ).classes("text-sm text-slate-600 mb-4")
 
             with ui.column().classes("w-full gap-4"):
-                for tab_title, placeholder_text in subsequent_tabs:
+                for tab_title, paragraphs in subsequent_tabs:
                     target_tab = tab_targets[tab_title]
                     with ui.column().classes("w-full gap-1 pl-3 border-l-2 border-blue-600"):
                         with ui.row().classes(
@@ -2329,7 +2371,12 @@ def render_welcome_tab(
                             ui.icon("arrow_forward", size="16px").classes(
                                 "text-blue-700 group-hover:text-blue-900"
                             )
-                        ui.label(placeholder_text).classes("text-sm text-slate-600 leading-relaxed")
+
+                        with ui.column().classes("w-full gap-2.5 mt-1"):
+                            for paragraph in paragraphs:
+                                ui.label(paragraph).classes(
+                                    "text-sm text-slate-600 leading-relaxed whitespace-pre-line"
+                                )
 
         with ui.card().classes("w-full p-6"):
             ui.label("Source Code").classes("text-xl font-bold text-slate-800 mb-2")
@@ -3039,6 +3086,7 @@ with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0")
 # --- Header & Navigation Tabs ---
 with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2"):
     ui.button(icon="menu", on_click=left_drawer.toggle).props("flat round dense color=white")
+    ui.image(APP_ICON_PATH).props("fit=contain no-spinner").classes("w-6 h-9 mr-2 shrink-0")
     ui.label("U.S. Metro Housing Forecast & Affordability Dashboard").classes("text-lg font-bold mr-6")
     with ui.tabs().classes("text-white") as tabs:
         welcome_tab = ui.tab("Welcome")
@@ -3085,16 +3133,32 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full p-4"):
             )
 
     with ui.tab_panel(citations_tab):
-        with ui.card().classes("w-full p-6"):
-            ui.label("Citations & Disclaimers").classes("text-lg font-semibold")
-            ui.label("Placeholder for data source citations and modeling disclaimers.").classes(
-                "text-slate-500"
-            )
+        with ui.column().classes("w-full gap-4"):
+            with ui.card().classes("w-full p-6"):
+                ui.label("Citations & Disclaimers").classes("text-xl font-bold text-slate-800 mb-2")
+                ui.separator().classes("mb-3")
+                ui.label("Placeholder for data source citations and modeling disclaimers.").classes(
+                    "text-sm text-slate-600 leading-relaxed"
+                )
+
+            with ui.card().classes("w-full p-6"):
+                ui.label("Icons & Visual Assets").classes("text-xl font-bold text-slate-800 mb-2")
+                ui.separator().classes("mb-3")
+                with ui.row().classes("items-center gap-1 flex-wrap"):
+                    ui.label(
+                        'Application icon ("House on fire" public domain vector clipart) sourced from Public Domain Vectors:'
+                    ).classes("text-sm text-slate-600 leading-relaxed")
+                    ui.link(
+                        "https://publicdomainvectors.org/en/free-clipart/House-on-fire/78258.html",
+                        "https://publicdomainvectors.org/en/free-clipart/House-on-fire/78258.html",
+                        new_tab=True,
+                    ).classes("text-sm text-blue-700 hover:text-blue-900 underline break-all")
 
 
 if __name__ in {"__main__", "__mp_main__"}:
     ui.run(
         title="Housing Forecast Dashboard",
+        favicon=APP_ICON_PATH,
         host="0.0.0.0",
         port=int(os.environ.get("PORT", 8080)),
         reload=os.environ.get("DEV_RELOAD", "false").lower() == "true",
