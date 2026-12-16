@@ -1116,7 +1116,7 @@ class HousingRepository:
         return seen
 
     def get_metro_comparison_dataset(self) -> dict:
-        """Compute all-metro values, global min/max ranges, and historical series for Compare Metros."""
+        """Compute all-metro values, global min/max ranges, ranks/percentiles, and historical series."""
         with sqlite3.connect(self.housing_db) as housing_conn:
             metros_df = pd.read_sql_query(
                 """
@@ -1195,7 +1195,7 @@ class HousingRepository:
             zip(insuff_df["region_id"].astype(int), insuff_df["dependent_variable"].astype(str))
         )
         forecast_lookup: dict[tuple[int, str, str], float] = {}
-        forecast_all_values: dict[tuple[str, str], list[float]] = {}
+        forecast_all_entries: dict[tuple[str, str], list[tuple[int, float]]] = {}
 
         if not best_preds_df.empty:
             best_preds_df["dt"] = pd.to_datetime(best_preds_df["date"])
@@ -1212,11 +1212,10 @@ class HousingRepository:
                 q_str = str(row["quarter"])
                 val = float(row["predicted_value"])
                 forecast_lookup[(rid, dep_var, q_str)] = val
-                forecast_all_values.setdefault((dep_var, q_str), []).append(val)
+                forecast_all_entries.setdefault((dep_var, q_str), []).append((rid, val))
 
         # 2. Total Population & Total Crime per 100,000 (4 complete quarters; population * 1,000)
         pop_by_series_year: dict[tuple[str, int], float] = {}
-        latest_pop_by_series: dict[str, float] = {}
         if not fred_pop_df.empty:
             fred_pop_df["dt"] = pd.to_datetime(fred_pop_df["date"])
             fred_pop_df["year"] = fred_pop_df["dt"].dt.year
@@ -1226,7 +1225,6 @@ class HousingRepository:
                 yr = int(row["year"])
                 val = float(row["value"])
                 pop_by_series_year[(s_code, yr)] = val
-                latest_pop_by_series[s_code] = val
 
         pop_series_by_code: dict[str, list[tuple[int, float]]] = {}
         for (s_code, yr), pop_thousands in sorted(pop_by_series_year.items()):
@@ -1270,12 +1268,12 @@ class HousingRepository:
                     (int(row["year"]), float(row["annual_total_crime"]))
                 )
 
-        # 4. Per-metro metrics from city_data.db + global all-metro min/max tracking
+        # 4. Per-metro metrics from city_data.db + global all-metro min/max & rank/percentile tracking
         metro_metrics: dict[int, dict] = {}
-        crime_latest_vals: list[float] = []
-        rpp_latest_vals: list[float] = []
-        delay_latest_vals: list[float] = []
-        unemp_latest_vals: list[float] = []
+        crime_latest_entries: list[tuple[int, float]] = []
+        rpp_latest_entries: list[tuple[int, float]] = []
+        delay_latest_entries: list[tuple[int, float]] = []
+        unemp_latest_entries: list[tuple[int, float]] = []
 
         with sqlite3.connect(self.city_db) as city_conn:
             for _, m_row in metros_df.iterrows():
@@ -1328,7 +1326,7 @@ class HousingRepository:
 
                 latest_crime = crime_rate_series[-1] if crime_rate_series else None
                 if latest_crime is not None:
-                    crime_latest_vals.append(latest_crime[1])
+                    crime_latest_entries.append((rid, latest_crime[1]))
 
                 table_name = self.resolve_city_table_name(rid) or self.build_city_table_name(
                     str(m_row["city"]), str(m_row["state"]), rid
@@ -1386,11 +1384,11 @@ class HousingRepository:
                 latest_unemp = unemp_series[-1] if unemp_series else None
 
                 if latest_rpp is not None:
-                    rpp_latest_vals.append(latest_rpp[1])
+                    rpp_latest_entries.append((rid, latest_rpp[1]))
                 if latest_delay is not None:
-                    delay_latest_vals.append(latest_delay[1])
+                    delay_latest_entries.append((rid, latest_delay[1]))
                 if latest_unemp is not None:
-                    unemp_latest_vals.append(latest_unemp[1])
+                    unemp_latest_entries.append((rid, latest_unemp[1]))
 
                 metro_metrics[rid] = {
                     "population_series": population_series,
@@ -1410,19 +1408,70 @@ class HousingRepository:
                     "unemp_series": unemp_series,
                 }
 
-        def _min_max(vals: list[float]) -> tuple[float | None, float | None]:
-            return (min(vals), max(vals)) if vals else (None, None)
+        def _min_max(entries: list[tuple[int, float]]) -> tuple[float | None, float | None]:
+            if not entries:
+                return (None, None)
+            vals = [v for _, v in entries]
+            return (min(vals), max(vals))
+
+        def _compute_ranks_and_percentiles(
+            entries: list[tuple[int, float]],
+        ) -> dict[int, dict[str, float | int]]:
+            if not entries:
+                return {}
+            s = pd.Series(
+                [val for _, val in entries],
+                index=[rid for rid, _ in entries],
+                dtype=float,
+            )
+            total_n = len(s)
+            ranks_min = s.rank(ascending=True, method="min").astype(int)
+            ranks_avg = s.rank(ascending=True, method="average")
+            if total_n > 1:
+                pcts = ((ranks_avg - 1.0) / (total_n - 1.0)) * 100.0
+            else:
+                pcts = pd.Series(50.0, index=s.index)
+
+            return {
+                int(rid): {
+                    "rank": int(ranks_min.loc[rid]),
+                    "total": int(total_n),
+                    "percentile": float(max(0.0, min(100.0, pcts.loc[rid]))),
+                }
+                for rid in s.index
+            }
+
+        crime_stats = _compute_ranks_and_percentiles(crime_latest_entries)
+        rpp_stats = _compute_ranks_and_percentiles(rpp_latest_entries)
+        delay_stats = _compute_ranks_and_percentiles(delay_latest_entries)
+        unemp_stats = _compute_ranks_and_percentiles(unemp_latest_entries)
+
+        for rid, m_data in metro_metrics.items():
+            m_data["crime_stats"] = crime_stats.get(rid)
+            m_data["rpp_stats"] = rpp_stats.get(rid)
+            m_data["delay_stats"] = delay_stats.get(rid)
+            m_data["unemp_stats"] = unemp_stats.get(rid)
 
         return {
             "forecasts": forecast_lookup,
             "forecast_ranges": {
-                key: _min_max(vals) for key, vals in forecast_all_values.items()
+                key: _min_max(entries) for key, entries in forecast_all_entries.items()
+            },
+            "forecast_stats": {
+                key: _compute_ranks_and_percentiles(entries)
+                for key, entries in forecast_all_entries.items()
             },
             "static_ranges": {
-                "crime_per_100k": _min_max(crime_latest_vals),
-                "rpp_all_items": _min_max(rpp_latest_vals),
-                "delay_hours": _min_max(delay_latest_vals),
-                "unemployment_pct": _min_max(unemp_latest_vals),
+                "crime_per_100k": _min_max(crime_latest_entries),
+                "rpp_all_items": _min_max(rpp_latest_entries),
+                "delay_hours": _min_max(delay_latest_entries),
+                "unemployment_pct": _min_max(unemp_latest_entries),
+            },
+            "static_stats": {
+                "crime_per_100k": crime_stats,
+                "rpp_all_items": rpp_stats,
+                "delay_hours": delay_stats,
+                "unemployment_pct": unemp_stats,
             },
             "us_irpd_series": us_irpd_series,
             "metros": metro_metrics,

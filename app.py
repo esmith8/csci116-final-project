@@ -70,6 +70,8 @@ class AppState:
     )
     selected_forecast_quarter: str = ""
     compare_view_mode: str = "quality_of_life"
+    compare_radial_direction: str = "outer_best"  # "outer_best" or "center_best"
+    compare_scale_mode: str = "absolute"          # "absolute" or "percentile"
     compare_history_metric: str = "price"
     compare_history_expanded: bool = False
     predictor_usage_mode: str = "consolidated"
@@ -120,6 +122,282 @@ def clamp_historical_quarters() -> int:
     )
     state.historical_quarters = max(0, min(int(state.historical_quarters), max_quarters))
     return max_quarters
+
+def format_value_with_standing(
+    base_fmt: str,
+    val: float | None,
+    stats: dict | None,
+    scale_mode: str,
+) -> str:
+    """Append (#rank/total) in Absolute mode or (XX.X%ile) in Percentile mode."""
+    if val is None or stats is None:
+        return base_fmt
+    if scale_mode == "percentile":
+        return f"{base_fmt} ({stats['percentile']:.1f}%ile)"
+    return f"{base_fmt} (#{stats['rank']}/{stats['total']})"
+
+
+def build_metro_spider_figure(
+    region_id: int,
+    dependent_variable: str,
+    forecast_quarter: str,
+    line_color: str,
+    fill_color: str,
+    scale_mode: str = "absolute",
+    radial_direction: str = "outer_best",
+) -> tuple[go.Figure, dict]:
+    """Build a 5-spoke spider plot with selectable scale (Min-Max vs. Percentile) and radial direction."""
+    var_label = VARIABLE_OPTIONS.get(dependent_variable, dependent_variable)
+    forecasts = COMPARE_DATASET.get("forecasts", {})
+    forecast_ranges = COMPARE_DATASET.get("forecast_ranges", {})
+    forecast_stats_all = COMPARE_DATASET.get("forecast_stats", {})
+    static_ranges = COMPARE_DATASET.get("static_ranges", {})
+    static_stats_all = COMPARE_DATASET.get("static_stats", {})
+    metro_entry = COMPARE_DATASET.get("metros", {}).get(region_id, {})
+
+    price_val = forecasts.get((region_id, dependent_variable, forecast_quarter))
+    price_min, price_max = forecast_ranges.get(
+        (dependent_variable, forecast_quarter), (None, None)
+    )
+    price_stats = forecast_stats_all.get(
+        (dependent_variable, forecast_quarter), {}
+    ).get(region_id)
+
+    crime_latest = metro_entry.get("crime_latest")
+    crime_year = crime_latest[0] if crime_latest else None
+    crime_val = crime_latest[1] if crime_latest else None
+    crime_min, crime_max = static_ranges.get("crime_per_100k", (None, None))
+    crime_stats = static_stats_all.get("crime_per_100k", {}).get(region_id)
+
+    rpp_latest = metro_entry.get("rpp_latest")
+    rpp_year = rpp_latest[0] if rpp_latest else None
+    rpp_val = rpp_latest[1] if rpp_latest else None
+    rpp_min, rpp_max = static_ranges.get("rpp_all_items", (None, None))
+    rpp_stats = static_stats_all.get("rpp_all_items", {}).get(region_id)
+
+    delay_latest = metro_entry.get("delay_latest")
+    delay_year = delay_latest[0] if delay_latest else None
+    delay_val = delay_latest[1] if delay_latest else None
+    delay_min, delay_max = static_ranges.get("delay_hours", (None, None))
+    delay_stats = static_stats_all.get("delay_hours", {}).get(region_id)
+
+    unemp_latest = metro_entry.get("unemp_latest")
+    unemp_quarter = unemp_latest[0] if unemp_latest else None
+    unemp_val = unemp_latest[1] if unemp_latest else None
+    unemp_min, unemp_max = static_ranges.get("unemployment_pct", (None, None))
+    unemp_stats = static_stats_all.get("unemployment_pct", {}).get(region_id)
+
+    missing_variables: list[str] = []
+    if price_val is None:
+        missing_variables.append(f"Forecasted {var_label} (Insufficient Data)")
+    if crime_val is None:
+        missing_variables.append("Total Crime per 100k (NA)")
+    if rpp_val is None:
+        missing_variables.append("Regional Price Parity: All Items (NA)")
+    if delay_val is None:
+        missing_variables.append("Annual Delay Hours / Auto Commuter (NA)")
+    if unemp_val is None:
+        missing_variables.append("Unemployment Rate Average (NA)")
+
+    price_abs_r = normalize_to_all_metro_range(price_val, price_min, price_max)
+    crime_abs_r = normalize_to_all_metro_range(crime_val, crime_min, crime_max)
+    rpp_abs_r = normalize_to_all_metro_range(rpp_val, rpp_min, rpp_max)
+    delay_abs_r = normalize_to_all_metro_range(delay_val, delay_min, delay_max)
+    unemp_abs_r = normalize_to_all_metro_range(unemp_val, unemp_min, unemp_max)
+
+    is_percentile = scale_mode == "percentile"
+    if is_percentile:
+        price_r = float(price_stats["percentile"]) if price_stats is not None else 0.0
+        crime_r = float(crime_stats["percentile"]) if crime_stats is not None else 0.0
+        rpp_r = float(rpp_stats["percentile"]) if rpp_stats is not None else 0.0
+        delay_r = float(delay_stats["percentile"]) if delay_stats is not None else 0.0
+        unemp_r = float(unemp_stats["percentile"]) if unemp_stats is not None else 0.0
+    else:
+        price_r = price_abs_r
+        crime_r = crime_abs_r
+        rpp_r = rpp_abs_r
+        delay_r = delay_abs_r
+        unemp_r = unemp_abs_r
+
+    is_rental = "rental" in dependent_variable
+    price_fmt = (
+        f"${price_val:,.2f}{'/mo' if is_rental else ''}"
+        if price_val is not None
+        else "N/A (Insufficient Data)"
+    )
+    price_range_fmt = (
+        f"${price_min:,.0f} – ${price_max:,.0f}"
+        if price_min is not None and price_max is not None
+        else "N/A"
+    )
+
+    crime_fmt = f"{crime_val:,.1f} / 100k" if crime_val is not None else "N/A"
+    crime_range_fmt = (
+        f"{crime_min:,.1f} – {crime_max:,.1f} / 100k"
+        if crime_min is not None and crime_max is not None
+        else "N/A"
+    )
+
+    rpp_fmt = f"{rpp_val:.2f}%" if rpp_val is not None else "N/A"
+    rpp_range_fmt = (
+        f"{rpp_min:.2f}% – {rpp_max:.2f}%"
+        if rpp_min is not None and rpp_max is not None
+        else "N/A"
+    )
+
+    delay_fmt = f"{delay_val:.1f} hrs" if delay_val is not None else "N/A"
+    delay_range_fmt = (
+        f"{delay_min:.1f} – {delay_max:.1f} hrs"
+        if delay_min is not None and delay_max is not None
+        else "N/A"
+    )
+
+    unemp_fmt = f"{unemp_val:.2f}%" if unemp_val is not None else "N/A"
+    unemp_range_fmt = (
+        f"{unemp_min:.2f}% – {unemp_max:.2f}%"
+        if unemp_min is not None and unemp_max is not None
+        else "N/A"
+    )
+
+    def _standing_lines(abs_pos: float, stats: dict | None, range_str: str) -> str:
+        if stats is None:
+            return f"All-Metro Range: {range_str}"
+        rank_str = f"#{stats['rank']}/{stats['total']}"
+        pct_str = f"{stats['percentile']:.1f}%ile"
+        if is_percentile:
+            return (
+                f"Percentile (Lower = Better): {pct_str} (Rank {rank_str})<br>"
+                f"Min-Max Position: {abs_pos:.1f}% ({range_str})"
+            )
+        return (
+            f"Min-Max Position: {abs_pos:.1f}% (Rank {rank_str}, {pct_str})<br>"
+            f"All-Metro Range: {range_str}"
+        )
+
+    spoke_labels = [
+        f"Forecasted<br>{var_label}",
+        "Total Crime<br>per 100k",
+        "Regional Price<br>Parity (All Items)",
+        "Annual Delay<br>Hours per Commuter",
+        "Unemployment<br>Rate (%)",
+    ]
+    r_values = [price_r, crime_r, rpp_r, delay_r, unemp_r]
+    hover_texts = [
+        (
+            f"<b>Forecasted {var_label} ({forecast_quarter or 'N/A'})</b><br>"
+            f"Value: {price_fmt}<br>"
+            f"{_standing_lines(price_abs_r, price_stats, price_range_fmt)}"
+        ),
+        (
+            f"<b>Total Crime per 100,000 ({crime_year or 'N/A'})</b><br>"
+            f"Value: {crime_fmt}<br>"
+            f"{_standing_lines(crime_abs_r, crime_stats, crime_range_fmt)}"
+        ),
+        (
+            f"<b>Regional Price Parities: All Items ({rpp_year or 'N/A'})</b><br>"
+            f"Value: {rpp_fmt}<br>"
+            f"{_standing_lines(rpp_abs_r, rpp_stats, rpp_range_fmt)}"
+        ),
+        (
+            f"<b>Annual Delay Hours / Auto Commuter ({delay_year or 'N/A'} Q1)</b><br>"
+            f"Value: {delay_fmt}<br>"
+            f"{_standing_lines(delay_abs_r, delay_stats, delay_range_fmt)}"
+        ),
+        (
+            f"<b>Unemployment Rate Average ({unemp_quarter or 'N/A'})</b><br>"
+            f"Value: {unemp_fmt}<br>"
+            f"{_standing_lines(unemp_abs_r, unemp_stats, unemp_range_fmt)}"
+        ),
+    ]
+
+    theta_closed = spoke_labels + [spoke_labels[0]]
+    r_closed = r_values + [r_values[0]]
+    hover_closed = hover_texts + [hover_texts[0]]
+
+    is_outer_best = radial_direction != "center_best"
+    radial_range = [100, 0] if is_outer_best else [0, 100]
+    radial_tickvals = [100, 75, 50, 25, 0] if is_outer_best else [0, 25, 50, 75, 100]
+    if is_percentile:
+        radial_ticktext = (
+            ["Worst", "75th", "50th", "25th", "Best"]
+            if is_outer_best
+            else ["Best", "25th", "50th", "75th", "Worst"]
+        )
+    else:
+        radial_ticktext = (
+            ["Worst", "75%", "50%", "25%", "Best"]
+            if is_outer_best
+            else ["Best", "25%", "50%", "75%", "Worst"]
+        )
+
+    fig = go.Figure(
+        go.Scatterpolar(
+            r=r_closed,
+            theta=theta_closed,
+            fill="toself",
+            fillcolor=fill_color,
+            line=dict(color=line_color, width=2.5),
+            marker=dict(size=7, color=line_color, line=dict(width=1, color="white")),
+            hovertext=hover_closed,
+            hovertemplate="%{hovertext}<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        template="plotly_white",
+        polar=dict(
+            radialaxis=dict(
+                visible=True,
+                range=radial_range,
+                tickvals=radial_tickvals,
+                ticktext=radial_ticktext,
+                tickfont=dict(size=9, color="#64748b"),
+                gridcolor="#e2e8f0",
+            ),
+            angularaxis=dict(
+                direction="clockwise",
+                rotation=90,  # Places Forecasted Dependent Variable squarely at 12 o'clock (top)
+                tickfont=dict(size=9.5, color="#1e293b"),
+                gridcolor="#e2e8f0",
+            ),
+        ),
+        showlegend=False,
+        margin=dict(l=82, r=82, t=42, b=34),
+    )
+
+    summary = {
+        "price_fmt": price_fmt,
+        "price_table_fmt": format_value_with_standing(
+            price_fmt, price_val, price_stats, scale_mode
+        ),
+        "price_quarter": forecast_quarter or "N/A",
+        "price_range_fmt": price_range_fmt,
+        "crime_fmt": crime_fmt,
+        "crime_table_fmt": format_value_with_standing(
+            crime_fmt, crime_val, crime_stats, scale_mode
+        ),
+        "crime_year": str(crime_year) if crime_year is not None else "N/A",
+        "crime_range_fmt": crime_range_fmt,
+        "rpp_fmt": rpp_fmt,
+        "rpp_table_fmt": format_value_with_standing(
+            rpp_fmt, rpp_val, rpp_stats, scale_mode
+        ),
+        "rpp_year": str(rpp_year) if rpp_year is not None else "N/A",
+        "rpp_range_fmt": rpp_range_fmt,
+        "delay_fmt": delay_fmt,
+        "delay_table_fmt": format_value_with_standing(
+            delay_fmt, delay_val, delay_stats, scale_mode
+        ),
+        "delay_year": str(delay_year) if delay_year is not None else "N/A",
+        "delay_range_fmt": delay_range_fmt,
+        "unemp_fmt": unemp_fmt,
+        "unemp_table_fmt": format_value_with_standing(
+            unemp_fmt, unemp_val, unemp_stats, scale_mode
+        ),
+        "unemp_quarter": unemp_quarter or "N/A",
+        "unemp_range_fmt": unemp_range_fmt,
+        "missing_variables": missing_variables,
+    }
+    return fig, summary
 
 def format_year_ranges(years: list[int]) -> str:
     """Format integer years into compact contiguous ranges (e.g., '2000–2009, 2024')."""
@@ -175,204 +453,6 @@ def normalize_to_all_metro_range(
     scaled = ((value - min_val) / (max_val - min_val)) * 100.0
     return max(0.0, min(100.0, scaled))
 
-
-def build_metro_spider_figure(
-    region_id: int,
-    dependent_variable: str,
-    forecast_quarter: str,
-    line_color: str,
-    fill_color: str,
-) -> tuple[go.Figure, dict]:
-    """Build a 5-spoke spider plot with Forecasted Dependent Variable at 12 o'clock and global min-max range."""
-    var_label = VARIABLE_OPTIONS.get(dependent_variable, dependent_variable)
-    forecasts = COMPARE_DATASET.get("forecasts", {})
-    forecast_ranges = COMPARE_DATASET.get("forecast_ranges", {})
-    static_ranges = COMPARE_DATASET.get("static_ranges", {})
-    metro_entry = COMPARE_DATASET.get("metros", {}).get(region_id, {})
-
-    price_val = forecasts.get((region_id, dependent_variable, forecast_quarter))
-    price_min, price_max = forecast_ranges.get(
-        (dependent_variable, forecast_quarter), (None, None)
-    )
-
-    crime_latest = metro_entry.get("crime_latest")
-    crime_year = crime_latest[0] if crime_latest else None
-    crime_val = crime_latest[1] if crime_latest else None
-    crime_min, crime_max = static_ranges.get("crime_per_100k", (None, None))
-
-    rpp_latest = metro_entry.get("rpp_latest")
-    rpp_year = rpp_latest[0] if rpp_latest else None
-    rpp_val = rpp_latest[1] if rpp_latest else None
-    rpp_min, rpp_max = static_ranges.get("rpp_all_items", (None, None))
-
-    delay_latest = metro_entry.get("delay_latest")
-    delay_year = delay_latest[0] if delay_latest else None
-    delay_val = delay_latest[1] if delay_latest else None
-    delay_min, delay_max = static_ranges.get("delay_hours", (None, None))
-
-    unemp_latest = metro_entry.get("unemp_latest")
-    unemp_quarter = unemp_latest[0] if unemp_latest else None
-    unemp_val = unemp_latest[1] if unemp_latest else None
-    unemp_min, unemp_max = static_ranges.get("unemployment_pct", (None, None))
-
-    missing_variables: list[str] = []
-    if price_val is None:
-        missing_variables.append(f"Forecasted {var_label} (Insufficient Data)")
-    if crime_val is None:
-        missing_variables.append("Total Crime per 100k (NA)")
-    if rpp_val is None:
-        missing_variables.append("Regional Price Parity: All Items (NA)")
-    if delay_val is None:
-        missing_variables.append("Annual Delay Hours / Auto Commuter (NA)")
-    if unemp_val is None:
-        missing_variables.append("Unemployment Rate Average (NA)")
-
-    price_r = normalize_to_all_metro_range(price_val, price_min, price_max)
-    crime_r = normalize_to_all_metro_range(crime_val, crime_min, crime_max)
-    rpp_r = normalize_to_all_metro_range(rpp_val, rpp_min, rpp_max)
-    delay_r = normalize_to_all_metro_range(delay_val, delay_min, delay_max)
-    unemp_r = normalize_to_all_metro_range(unemp_val, unemp_min, unemp_max)
-
-    is_rental = "rental" in dependent_variable
-    price_fmt = (
-        f"${price_val:,.2f}{'/mo' if is_rental else ''}"
-        if price_val is not None
-        else "N/A (Insufficient Data)"
-    )
-    price_range_fmt = (
-        f"${price_min:,.0f} – ${price_max:,.0f}"
-        if price_min is not None and price_max is not None
-        else "N/A"
-    )
-
-    crime_fmt = f"{crime_val:,.1f} / 100k" if crime_val is not None else "N/A"
-    crime_range_fmt = (
-        f"{crime_min:,.1f} – {crime_max:,.1f} / 100k"
-        if crime_min is not None and crime_max is not None
-        else "N/A"
-    )
-
-    rpp_fmt = f"{rpp_val:.2f}%" if rpp_val is not None else "N/A"
-    rpp_range_fmt = (
-        f"{rpp_min:.2f}% – {rpp_max:.2f}%"
-        if rpp_min is not None and rpp_max is not None
-        else "N/A"
-    )
-
-    delay_fmt = f"{delay_val:.1f} hrs" if delay_val is not None else "N/A"
-    delay_range_fmt = (
-        f"{delay_min:.1f} – {delay_max:.1f} hrs"
-        if delay_min is not None and delay_max is not None
-        else "N/A"
-    )
-
-    unemp_fmt = f"{unemp_val:.2f}%" if unemp_val is not None else "N/A"
-    unemp_range_fmt = (
-        f"{unemp_min:.2f}% – {unemp_max:.2f}%"
-        if unemp_min is not None and unemp_max is not None
-        else "N/A"
-    )
-
-    spoke_labels = [
-        f"Forecasted<br>{var_label}",
-        "Total Crime<br>per 100k",
-        "Regional Price<br>Parity (All Items)",
-        "Annual Delay<br>Hours per Commuter",
-        "Unemployment<br>Rate (%)",
-    ]
-    r_values = [price_r, crime_r, rpp_r, delay_r, unemp_r]
-    hover_texts = [
-        (
-            f"<b>Forecasted {var_label} ({forecast_quarter or 'N/A'})</b><br>"
-            f"Value: {price_fmt}<br>"
-            f"All-Metro Position: {price_r:.1f}%<br>"
-            f"All-Metro Range: {price_range_fmt}"
-        ),
-        (
-            f"<b>Total Crime per 100,000 ({crime_year or 'N/A'})</b><br>"
-            f"Value: {crime_fmt}<br>"
-            f"All-Metro Position: {crime_r:.1f}%<br>"
-            f"All-Metro Range: {crime_range_fmt}"
-        ),
-        (
-            f"<b>Regional Price Parities: All Items ({rpp_year or 'N/A'})</b><br>"
-            f"Value: {rpp_fmt}<br>"
-            f"All-Metro Position: {rpp_r:.1f}%<br>"
-            f"All-Metro Range: {rpp_range_fmt}"
-        ),
-        (
-            f"<b>Annual Delay Hours / Auto Commuter ({delay_year or 'N/A'} Q1)</b><br>"
-            f"Value: {delay_fmt}<br>"
-            f"All-Metro Position: {delay_r:.1f}%<br>"
-            f"All-Metro Range: {delay_range_fmt}"
-        ),
-        (
-            f"<b>Unemployment Rate Average ({unemp_quarter or 'N/A'})</b><br>"
-            f"Value: {unemp_fmt}<br>"
-            f"All-Metro Position: {unemp_r:.1f}%<br>"
-            f"All-Metro Range: {unemp_range_fmt}"
-        ),
-    ]
-
-    theta_closed = spoke_labels + [spoke_labels[0]]
-    r_closed = r_values + [r_values[0]]
-    hover_closed = hover_texts + [hover_texts[0]]
-
-    fig = go.Figure(
-        go.Scatterpolar(
-            r=r_closed,
-            theta=theta_closed,
-            fill="toself",
-            fillcolor=fill_color,
-            line=dict(color=line_color, width=2.5),
-            marker=dict(size=7, color=line_color, line=dict(width=1, color="white")),
-            hovertext=hover_closed,
-            hovertemplate="%{hovertext}<extra></extra>",
-        )
-    )
-    fig.update_layout(
-        template="plotly_white",
-        polar=dict(
-            radialaxis=dict(
-                visible=True,
-                # range=[0, 100],
-                # tickvals=[0, 25, 50, 75, 100],
-                range=[100, 0],
-                tickvals=[100, 75, 50, 25, 0],
-                ticktext=["Worst", "75%", "50%", "25%", "Best"],
-                tickfont=dict(size=9, color="#64748b"),
-                gridcolor="#e2e8f0",
-            ),
-            angularaxis=dict(
-                direction="clockwise",
-                rotation=90,  # Places Forecasted Dependent Variable squarely at 12 o'clock (top)
-                tickfont=dict(size=9.5, color="#1e293b"),
-                gridcolor="#e2e8f0",
-            ),
-        ),
-        showlegend=False,
-        margin=dict(l=82, r=82, t=42, b=34),
-    )
-
-    summary = {
-        "price_fmt": price_fmt,
-        "price_quarter": forecast_quarter or "N/A",
-        "price_range_fmt": price_range_fmt,
-        "crime_fmt": crime_fmt,
-        "crime_year": str(crime_year) if crime_year is not None else "N/A",
-        "crime_range_fmt": crime_range_fmt,
-        "rpp_fmt": rpp_fmt,
-        "rpp_year": str(rpp_year) if rpp_year is not None else "N/A",
-        "rpp_range_fmt": rpp_range_fmt,
-        "delay_fmt": delay_fmt,
-        "delay_year": str(delay_year) if delay_year is not None else "N/A",
-        "delay_range_fmt": delay_range_fmt,
-        "unemp_fmt": unemp_fmt,
-        "unemp_quarter": unemp_quarter or "N/A",
-        "unemp_range_fmt": unemp_range_fmt,
-        "missing_variables": missing_variables,
-    }
-    return fig, summary
 
 def build_compare_history_figure(
     slot_region_ids: list[int],
@@ -2606,32 +2686,31 @@ def render_compare_metros() -> None:
         state.selected_forecast_quarter = quarters[0]
     if state.compare_view_mode not in COMPARE_VIEW_MODES:
         state.compare_view_mode = "quality_of_life"
+    if state.compare_radial_direction not in {"outer_best", "center_best"}:
+        state.compare_radial_direction = "outer_best"
+    if state.compare_scale_mode not in {"absolute", "percentile"}:
+        state.compare_scale_mode = "absolute"
 
     slot_region_ids = [state.region_id] + list(state.compare_region_ids)
     is_qol_view = state.compare_view_mode == "quality_of_life"
 
+    def set_radial_direction(direction: str) -> None:
+        state.compare_radial_direction = direction
+        render_compare_metros.refresh()
+
+    def set_scale_mode(mode: str) -> None:
+        state.compare_scale_mode = mode
+        render_compare_metros.refresh()
+
     with ui.column().classes("w-full gap-4"):
-        # Overall Section Title & View Mode Toggle Card
+        # Overall Section Title, Controls Grid, & View Mode Toggle Card
         with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-5"):
-            with ui.row().classes("w-full justify-between items-center flex-wrap gap-4"):
-                with ui.column().classes("gap-1"):
-                    ui.label(
-                        "Quality of Life Comparison"
-                        if is_qol_view
-                        else "Historical Comparison"
-                    ).classes("text-xl font-bold text-slate-900")
-                    if is_qol_view:
-                        with ui.row().classes(
-                            "items-baseline gap-0 flex-wrap text-lg italic text-slate-600"
-                        ):
-                            ui.label("Lower values are better").classes(
-                                "font-bold underline text-green-600"
-                            )
-                            ui.label("; axes scaled to all-metro min–max")
-                    else:
-                        ui.label(
-                            "Historical & forecasted trajectories across selected metropolitan areas"
-                        ).classes("text-lg italic text-slate-600")
+            with ui.row().classes("w-full justify-between items-start flex-wrap gap-4"):
+                ui.label(
+                    "Quality of Life Comparison"
+                    if is_qol_view
+                    else "Historical Comparison"
+                ).classes("text-xl font-bold text-slate-900")
 
                 with ui.row().classes("items-center gap-2 flex-wrap"):
                     for mode_key, mode_label in COMPARE_VIEW_MODES.items():
@@ -2646,6 +2725,85 @@ def render_compare_metros() -> None:
                             btn.props("color=primary").classes("px-4 py-1.5 font-semibold")
                         else:
                             btn.props("outline color=primary").classes("px-4 py-1.5 bg-white")
+
+            if is_qol_view:
+                with ui.row().classes("w-full items-start flex-wrap gap-x-12 gap-y-4 mt-3"):
+                    # Left: 2x3 Grid (Headers + Radial Direction & Scale Buttons)
+                    with ui.element("div").classes(
+                        "grid grid-cols-2 gap-x-4 gap-y-2 items-center"
+                    ):
+                        # Row 1: Headers
+                        ui.label("Radial Direction (Lower = Better)").classes(
+                            "text-xs font-bold uppercase tracking-wide text-slate-700"
+                        )
+                        ui.label("Scale").classes(
+                            "text-xs font-bold uppercase tracking-wide text-slate-700"
+                        )
+
+                        # Row 2: Outer = Best | Absolute (Min-Max)
+                        outer_btn = ui.button(
+                            "Outer = Best (Larger Area)",
+                            on_click=lambda: set_radial_direction("outer_best"),
+                        ).props("no-caps dense")
+                        if state.compare_radial_direction == "outer_best":
+                            outer_btn.props("color=primary").classes("w-full px-3 py-1 font-semibold")
+                        else:
+                            outer_btn.props("outline color=primary").classes("w-full px-3 py-1 bg-white")
+
+                        abs_btn = ui.button(
+                            "Absolute (Min-Max)",
+                            on_click=lambda: set_scale_mode("absolute"),
+                        ).props("no-caps dense")
+                        if state.compare_scale_mode == "absolute":
+                            abs_btn.props("color=primary").classes("w-full px-3 py-1 font-semibold")
+                        else:
+                            abs_btn.props("outline color=primary").classes("w-full px-3 py-1 bg-white")
+
+                        # Row 3: Center = Best | Percentile (Relative)
+                        center_btn = ui.button(
+                            "Center = Best (Smaller Area)",
+                            on_click=lambda: set_radial_direction("center_best"),
+                        ).props("no-caps dense")
+                        if state.compare_radial_direction == "center_best":
+                            center_btn.props("color=primary").classes("w-full px-3 py-1 font-semibold")
+                        else:
+                            center_btn.props("outline color=primary").classes("w-full px-3 py-1 bg-white")
+
+                        pct_btn = ui.button(
+                            "Percentile (Relative)",
+                            on_click=lambda: set_scale_mode("percentile"),
+                        ).props("no-caps dense")
+                        if state.compare_scale_mode == "percentile":
+                            pct_btn.props("color=primary").classes("w-full px-3 py-1 font-semibold")
+                        else:
+                            pct_btn.props("outline color=primary").classes("w-full px-3 py-1 bg-white")
+
+                    # Right: Forecast Date Selection Option (separated by horizontal whitespace)
+                    with ui.column().classes("gap-2"):
+                        ui.label("Forecast Date").classes(
+                            "text-xs font-bold uppercase tracking-wide text-slate-700"
+                        )
+                        with ui.row().classes("items-center gap-2 flex-wrap"):
+                            for q_label in quarters[:4]:
+                                is_active = q_label == state.selected_forecast_quarter
+
+                                def on_quarter_click(q: str = q_label) -> None:
+                                    state.selected_forecast_quarter = q
+                                    render_compare_metros.refresh()
+
+                                btn = ui.button(q_label, on_click=on_quarter_click).props("no-caps dense")
+                                if is_active:
+                                    btn.props("color=primary").classes("px-4 py-1 font-semibold")
+                                else:
+                                    btn.props("outline color=primary").classes("px-4 py-1 bg-white")
+
+                        ui.label(
+                            f"Active Forecast Series: {var_label} ({state.selected_forecast_quarter})"
+                        ).classes("text-xs text-slate-600 mt-0.5")
+            else:
+                ui.label(
+                    "Historical & forecasted trajectories across selected metropolitan areas"
+                ).classes("text-lg italic text-slate-600 mt-1")
 
         if is_qol_view:
             slot_summaries: list[tuple[str, int, dict]] = []
@@ -2667,6 +2825,8 @@ def render_compare_metros() -> None:
                         forecast_quarter=state.selected_forecast_quarter,
                         line_color=line_color,
                         fill_color=fill_color,
+                        scale_mode=state.compare_scale_mode,
+                        radial_direction=state.compare_radial_direction,
                     )
                     slot_summaries.append((display_title, rid, summary))
 
@@ -2711,36 +2871,16 @@ def render_compare_metros() -> None:
                                     + ", ".join(summary["missing_variables"])
                                 ).classes("text-xs text-amber-900 leading-snug")
 
-            # Forecast Date 4-Quarter Toggle Buttons + Active Variable Context
-            with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
-                with ui.row().classes("w-full justify-between items-center flex-wrap gap-4"):
-                    with ui.column().classes("gap-1"):
-                        ui.label("Forecast Date").classes(
-                            "text-sm font-bold text-slate-800"
-                        )
-                        with ui.row().classes("items-center gap-2 flex-wrap"):
-                            for q_label in quarters[:4]:
-                                is_active = q_label == state.selected_forecast_quarter
-
-                                def on_quarter_click(q: str = q_label) -> None:
-                                    state.selected_forecast_quarter = q
-                                    render_compare_metros.refresh()
-
-                                btn = ui.button(q_label, on_click=on_quarter_click).props("no-caps dense")
-                                if is_active:
-                                    btn.props("color=primary").classes("px-4 py-1 font-semibold")
-                                else:
-                                    btn.props("outline color=primary").classes("px-4 py-1 bg-white")
-
-                    ui.label(
-                        f"Active Forecast Series: {var_label} ({state.selected_forecast_quarter})"
-                    ).classes("text-xs text-slate-600")
-
-            # Side-by-Side Comparison Summary Table
+            # Side-by-Side Comparison Summary Table (includes Rank or Percentile in parentheses)
+            standing_label = (
+                "All-Metro Percentile"
+                if state.compare_scale_mode == "percentile"
+                else "All-Metro Rank"
+            )
             with ui.card().classes("w-full p-4"):
-                ui.label("Side-by-Side Metro Comparison Values & All-Metro Ranges").classes(
-                    "text-base font-semibold text-slate-800 mb-2"
-                )
+                ui.label(
+                    f"Side-by-Side Metro Comparison Values ({standing_label} in Parentheses) & All-Metro Ranges"
+                ).classes("text-base font-semibold text-slate-800 mb-2")
                 comp_columns = [
                     {"name": "metric", "label": "Metric", "field": "metric", "align": "left"},
                     {"name": "all_range", "label": "All-Metro Min–Max Range", "field": "all_range", "align": "right"},
@@ -2761,31 +2901,31 @@ def render_compare_metros() -> None:
                         "_row_id": "forecast_price",
                         "metric": f"Forecasted {var_label} ({state.selected_forecast_quarter})",
                         "all_range": ref_sum["price_range_fmt"],
-                        **{f"metro_{i}": s[2]["price_fmt"] for i, s in enumerate(slot_summaries)},
+                        **{f"metro_{i}": s[2]["price_table_fmt"] for i, s in enumerate(slot_summaries)},
                     },
                     {
                         "_row_id": "crime_rate",
                         "metric": f"Total Crime per 100,000 ({ref_sum['crime_year']})",
                         "all_range": ref_sum["crime_range_fmt"],
-                        **{f"metro_{i}": s[2]["crime_fmt"] for i, s in enumerate(slot_summaries)},
+                        **{f"metro_{i}": s[2]["crime_table_fmt"] for i, s in enumerate(slot_summaries)},
                     },
                     {
                         "_row_id": "rpp",
                         "metric": f"Regional Price Parities: All Items ({ref_sum['rpp_year']})",
                         "all_range": ref_sum["rpp_range_fmt"],
-                        **{f"metro_{i}": s[2]["rpp_fmt"] for i, s in enumerate(slot_summaries)},
+                        **{f"metro_{i}": s[2]["rpp_table_fmt"] for i, s in enumerate(slot_summaries)},
                     },
                     {
                         "_row_id": "delay_hours",
                         "metric": f"Annual Delay Hours / Auto Commuter ({ref_sum['delay_year']})",
                         "all_range": ref_sum["delay_range_fmt"],
-                        **{f"metro_{i}": s[2]["delay_fmt"] for i, s in enumerate(slot_summaries)},
+                        **{f"metro_{i}": s[2]["delay_table_fmt"] for i, s in enumerate(slot_summaries)},
                     },
                     {
                         "_row_id": "unemployment",
                         "metric": f"Unemployment Rate Average ({ref_sum['unemp_quarter']})",
                         "all_range": ref_sum["unemp_range_fmt"],
-                        **{f"metro_{i}": s[2]["unemp_fmt"] for i, s in enumerate(slot_summaries)},
+                        **{f"metro_{i}": s[2]["unemp_table_fmt"] for i, s in enumerate(slot_summaries)},
                     },
                 ]
                 ui.table(
