@@ -335,9 +335,11 @@ def build_metro_spider_figure(
         polar=dict(
             radialaxis=dict(
                 visible=True,
-                range=[0, 100],
-                tickvals=[0, 25, 50, 75, 100],
-                ticktext=["Min", "25%", "50%", "75%", "Max"],
+                # range=[0, 100],
+                # tickvals=[0, 25, 50, 75, 100],
+                range=[100, 0],
+                tickvals=[100, 75, 50, 25, 0],
+                ticktext=["Worst", "75%", "50%", "25%", "Best"],
                 tickfont=dict(size=9, color="#64748b"),
                 gridcolor="#e2e8f0",
             ),
@@ -2192,7 +2194,7 @@ def render_welcome_tab(
     tab_targets: dict[str, ui.tab],
 ) -> None:
     """Renders the Welcome tab with templated Purpose, clickable User Guide + Navigation, and Source Code."""
-    subsequent_tabs: list[tuple[str, list[str]]] = [
+    subsequent_tabs: list[tuple[str, list[str], list[tuple[str, str, list[str]]]]] = [
         (
             "Home/Rental Forecasts",
             [
@@ -2235,11 +2237,48 @@ def render_welcome_tab(
                     "loading values, number of quarters shifted back by, and any transformations applied."
                 ),
             ],
+            [],
         ),
         (
             "Compare Metros",
             [
-                "Template: Describe how to compare housing and rental price trajectories across multiple metropolitan areas."
+                (
+                    "This section allows you to compare the Primary Metro area selected in the sidebar "
+                    "side by side with up to three additional Comparison Metros across two views:"
+                ),
+            ],
+            [
+                (
+                    "Quality of Life Comparison",
+                    "quality_of_life",
+                    [
+                        (
+                            "Displays four side-by-side 5-spoke spider plots (one for the Primary Metro and "
+                            "three selectable Comparison Metros) alongside a summary comparison table for a "
+                            "selected forecast quarter (2026 Q4 through 2027 Q3). Each spoke is scaled to "
+                            "the all-metro minimum–maximum range (where lower values are better) across "
+                            "Forecasted Home/Rental Price, Total Crime per 100,000, Regional Price Parities "
+                            "(All Items), Annual Delay Hours per Auto Commuter, and Unemployment Rate Average. "
+                            "It is important to note that a smaller footprint/value on the chart indicates the "
+                            "chosen city is comparatively better for a given metric relative to the overall minimum "
+                            "and maximum range of that metric."
+                        ),
+                    ],
+                ),
+                (
+                    "Historical Comparison",
+                    "historical",
+                    [
+                        (
+                            "Displays an interactive multi-metro line chart and expandable historical data "
+                            "tables comparing the Primary Metro and up to three Comparison Metros over time. "
+                            "You can switch between Historical & Forecasted Home/Rental Prices, Total "
+                            "Population, Total Crime per 100,000, Implicit Regional Price Deflator (IRPD), "
+                            "Regional Price Parities (All Items), Annual Delay Hours per Auto Commuter, and "
+                            "Quarterly Unemployment Rate Average."
+                        ),
+                    ],
+                ),
             ],
         ),
         (
@@ -2247,6 +2286,7 @@ def render_welcome_tab(
             [
                 "Template: Describe how monthly housing payments, minimum after-tax income, and estimated minimum pre-tax income are computed from the sidebar budget inputs."
             ],
+            [],
         ),
         (
             "Model Analysis",
@@ -2263,18 +2303,21 @@ def render_welcome_tab(
                     "Employment and Wages, Traffic, and Regional Price Parities."
                 ),
             ],
+            [],
         ),
         (
             "Written Report",
             [
                 "This section contains the final written report for this project, which contains a rehashing of the earlier motivation/purpose, data collected, models used, and key/interesting takeaways."
             ],
+            [],
         ),
         (
             "Citations",
             [
                 "This section contains the links to all of the data and information sources used in this project."
             ],
+            [],
         ),
     ]
 
@@ -2373,7 +2416,7 @@ def render_welcome_tab(
             ).classes("text-sm text-slate-600 mb-4")
 
             with ui.column().classes("w-full gap-4"):
-                for tab_title, paragraphs in subsequent_tabs:
+                for tab_title, paragraphs, subsections in subsequent_tabs:
                     target_tab = tab_targets[tab_title]
                     with ui.column().classes("w-full gap-1 pl-3 border-l-2 border-blue-600"):
                         with ui.row().classes(
@@ -2392,6 +2435,37 @@ def render_welcome_tab(
                                 ui.label(paragraph).classes(
                                     "text-sm text-slate-600 leading-relaxed whitespace-pre-line"
                                 )
+
+                        if subsections:
+                            with ui.column().classes("w-full gap-3 mt-2 pl-4"):
+                                for sub_title, sub_mode_key, sub_paragraphs in subsections:
+                                    def on_subsection_click(
+                                        m: str = sub_mode_key,
+                                        t: ui.tab = target_tab,
+                                    ) -> None:
+                                        state.compare_view_mode = m
+                                        render_compare_metros.refresh()
+                                        tabs_control.set_value(t)
+
+                                    with ui.column().classes(
+                                        "w-full gap-1 pl-3 border-l-2 border-blue-300"
+                                    ):
+                                        with ui.row().classes(
+                                            "items-center gap-1 cursor-pointer group w-fit"
+                                        ).on("click", on_subsection_click):
+                                            ui.label(sub_title).classes(
+                                                "text-sm font-semibold text-blue-700 "
+                                                "group-hover:text-blue-900 group-hover:underline"
+                                            )
+                                            ui.icon("arrow_forward", size="14px").classes(
+                                                "text-blue-700 group-hover:text-blue-900"
+                                            )
+
+                                        with ui.column().classes("w-full gap-2 mt-0.5"):
+                                            for sub_paragraph in sub_paragraphs:
+                                                ui.label(sub_paragraph).classes(
+                                                    "text-sm text-slate-600 leading-relaxed whitespace-pre-line"
+                                                )
 
         with ui.card().classes("w-full p-6"):
             ui.label("Source Code").classes("text-xl font-bold text-slate-800 mb-2")
@@ -2546,11 +2620,18 @@ def render_compare_metros() -> None:
                         if is_qol_view
                         else "Historical Comparison"
                     ).classes("text-xl font-bold text-slate-900")
-                    ui.label(
-                        "Lower values are better; axes scaled to all-metro min–max"
-                        if is_qol_view
-                        else "Historical & forecasted trajectories across selected metropolitan areas"
-                    ).classes("text-lg italic text-slate-600")
+                    if is_qol_view:
+                        with ui.row().classes(
+                            "items-baseline gap-0 flex-wrap text-lg italic text-slate-600"
+                        ):
+                            ui.label("Lower values are better").classes(
+                                "font-bold underline text-green-600"
+                            )
+                            ui.label("; axes scaled to all-metro min–max")
+                    else:
+                        ui.label(
+                            "Historical & forecasted trajectories across selected metropolitan areas"
+                        ).classes("text-lg italic text-slate-600")
 
                 with ui.row().classes("items-center gap-2 flex-wrap"):
                     for mode_key, mode_label in COMPARE_VIEW_MODES.items():
@@ -2568,31 +2649,6 @@ def render_compare_metros() -> None:
 
         if is_qol_view:
             slot_summaries: list[tuple[str, int, dict]] = []
-
-            # Forecast Date 4-Quarter Toggle Buttons + Active Variable Context
-            with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
-                with ui.row().classes("w-full justify-between items-center flex-wrap gap-4"):
-                    with ui.column().classes("gap-1"):
-                        ui.label("Forecast Date").classes(
-                            "text-sm font-bold text-slate-800"
-                        )
-                        with ui.row().classes("items-center gap-2 flex-wrap"):
-                            for q_label in quarters[:4]:
-                                is_active = q_label == state.selected_forecast_quarter
-
-                                def on_quarter_click(q: str = q_label) -> None:
-                                    state.selected_forecast_quarter = q
-                                    render_compare_metros.refresh()
-
-                                btn = ui.button(q_label, on_click=on_quarter_click).props("no-caps dense")
-                                if is_active:
-                                    btn.props("color=primary").classes("px-4 py-1 font-semibold")
-                                else:
-                                    btn.props("outline color=primary").classes("px-4 py-1 bg-white")
-
-                    ui.label(
-                        f"Active Forecast Series: {var_label} ({state.selected_forecast_quarter})"
-                    ).classes("text-xs text-slate-600")
 
             # Four Side-by-Side Spider Plot Cards
             with ui.element("div").classes(
@@ -2654,6 +2710,31 @@ def render_compare_metros() -> None:
                                     "NA / Insufficient Data: "
                                     + ", ".join(summary["missing_variables"])
                                 ).classes("text-xs text-amber-900 leading-snug")
+
+            # Forecast Date 4-Quarter Toggle Buttons + Active Variable Context
+            with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
+                with ui.row().classes("w-full justify-between items-center flex-wrap gap-4"):
+                    with ui.column().classes("gap-1"):
+                        ui.label("Forecast Date").classes(
+                            "text-sm font-bold text-slate-800"
+                        )
+                        with ui.row().classes("items-center gap-2 flex-wrap"):
+                            for q_label in quarters[:4]:
+                                is_active = q_label == state.selected_forecast_quarter
+
+                                def on_quarter_click(q: str = q_label) -> None:
+                                    state.selected_forecast_quarter = q
+                                    render_compare_metros.refresh()
+
+                                btn = ui.button(q_label, on_click=on_quarter_click).props("no-caps dense")
+                                if is_active:
+                                    btn.props("color=primary").classes("px-4 py-1 font-semibold")
+                                else:
+                                    btn.props("outline color=primary").classes("px-4 py-1 bg-white")
+
+                    ui.label(
+                        f"Active Forecast Series: {var_label} ({state.selected_forecast_quarter})"
+                    ).classes("text-xs text-slate-600")
 
             # Side-by-Side Comparison Summary Table
             with ui.card().classes("w-full p-4"):
@@ -3157,6 +3238,20 @@ with ui.left_drawer(value=True, fixed=True, bordered=True).props("breakpoint=0")
         on_change=on_sf_hoa_change,
     ).classes("w-full")
 
+def scroll_page_to_top() -> None:
+    """Scroll the viewport back to the top whenever the active tab changes."""
+    ui.run_javascript(
+        "window.scrollTo(0, 0);"
+        "document.documentElement.scrollTop = 0;"
+        "document.body.scrollTop = 0;"
+        "requestAnimationFrame(() => {"
+        "  window.scrollTo(0, 0);"
+        "  document.documentElement.scrollTop = 0;"
+        "  document.body.scrollTop = 0;"
+        "});"
+    )
+
+
 # --- Header & Navigation Tabs ---
 with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2 no-wrap"):
     ui.button(icon="menu", on_click=left_drawer.toggle).props("flat round dense color=white")
@@ -3164,7 +3259,7 @@ with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2 no-wrap
     ui.label("U.S. Metro Housing Forecast & Affordability Dashboard").classes(
         "text-base lg:text-lg font-bold mr-4 shrink-0"
     )
-    with ui.tabs().classes("text-white flex-1 min-w-0") as tabs:
+    with ui.tabs(on_change=lambda _: scroll_page_to_top()).classes("text-white flex-1 min-w-0") as tabs:
         welcome_tab = ui.tab("Welcome")
         viz_tab = ui.tab("Home/Rental Forecasts")
         compare_tab = ui.tab("Compare Metros")
