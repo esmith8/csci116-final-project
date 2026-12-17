@@ -104,6 +104,9 @@ class AppState:
     compare_history_expanded: bool = False
     predictor_usage_mode: str = "consolidated"
     affordability_income_type: str = "pre_tax"
+    affordability_table_expanded: dict[str, bool] = field(
+        default_factory=lambda: {k: True for k in VARIABLE_OPTIONS}
+    )
     historical_quarters: int = DEFAULT_HISTORICAL_QUARTERS
     retirement_contribution_pct: float = 15.0
     debt_repayment_amt: float = 1200.0
@@ -111,6 +114,80 @@ class AppState:
     filing_status: str = "single"
     condo_hoa_fee_amt: float = 500.0
     single_family_hoa_fee_amt: float = 0.0
+
+
+class ExpansionGroupController:
+    """Tracks a group of ui.expansion widgets and syncs an Expand All / Collapse All button."""
+
+    def __init__(self, state_map: dict[str, bool] | None = None) -> None:
+        self.expansions: list[ui.expansion] = []
+        self.keys: list[str | None] = []
+        self.state_map = state_map
+        self.button: ui.button | None = None
+        self._syncing: bool = False
+
+    def _all_expanded(self) -> bool:
+        return bool(self.expansions) and all(bool(exp.value) for exp in self.expansions)
+
+    def sync(self) -> None:
+        if self.button is None or self._syncing:
+            return
+        if self._all_expanded():
+            self.button.set_text("Collapse All")
+            self.button.props("icon=unfold_less")
+        else:
+            self.button.set_text("Expand All")
+            self.button.props("icon=unfold_more")
+
+    def toggle_all(self) -> None:
+        target = not self._all_expanded()
+        self._syncing = True
+        try:
+            for exp, key in zip(self.expansions, self.keys):
+                exp.value = target
+                if self.state_map is not None and key is not None:
+                    self.state_map[key] = target
+        finally:
+            self._syncing = False
+        self.sync()
+
+    def make_button(self) -> ui.button:
+        self.button = (
+            ui.button("Expand All", on_click=self.toggle_all)
+            .props("no-caps outline color=primary dense")
+            .classes("px-3 py-1 bg-white")
+        )
+        self.sync()
+        return self.button
+
+    def add(
+        self,
+        title: str,
+        value: bool = True,
+        *,
+        key: str | None = None,
+        caption: str | None = None,
+        header_classes: str = "text-xl font-bold text-slate-800 px-4 py-3",
+    ) -> ui.expansion:
+        def _on_change(e) -> None:
+            if self.state_map is not None and key is not None:
+                self.state_map[key] = bool(e.value)
+            self.sync()
+
+        exp = (
+            ui.expansion(
+                title,
+                caption=caption,
+                value=value,
+                on_value_change=_on_change,
+            )
+            .props(f'header-class="{header_classes}"')
+            .classes("w-full")
+        )
+        self.expansions.append(exp)
+        self.keys.append(key)
+        self.sync()
+        return exp
 
 
 repo = HousingRepository("config_template.toml")
@@ -1770,6 +1847,13 @@ def render_affordability_analysis() -> None:
             )
             ui.plotly(income_fig).classes("w-full h-[430px]")
 
+        # Expand / Collapse All Control (between the plot and the first table)
+        affordability_group = ExpansionGroupController(
+            state_map=state.affordability_table_expanded
+        )
+        with ui.row().classes("w-full justify-end"):
+            affordability_group.make_button()
+
         # Four Dependent Variable Affordability Tables
         for dep_var, var_label in VARIABLE_OPTIONS.items():
             best_model, status_msg, columns, rows = build_affordability_table_data(
@@ -1779,22 +1863,24 @@ def render_affordability_analysis() -> None:
                 annual_mortgage_rate_pct=mortgage_rate_pct,
                 annual_property_tax_pct=tax_rate_pct,
             )
-            with ui.card().classes("w-full p-4"):
-                with ui.row().classes("w-full justify-between items-center flex-wrap gap-2 mb-2"):
-                    ui.label(var_label).classes("text-base font-semibold text-slate-800")
-                    if best_model:
-                        ui.label(f"Best Model: {best_model}").classes(
-                            "text-xs font-medium text-slate-500"
-                        )
-
-                if status_msg is not None:
-                    ui.label(status_msg).classes("text-sm text-amber-800 italic")
-                else:
-                    ui.table(
-                        columns=columns,
-                        rows=rows,
-                        row_key="_row_id",
-                    ).props("flat bordered hide-bottom").classes("w-full")
+            with ui.card().classes("w-full p-2"):
+                with affordability_group.add(
+                    var_label,
+                    value=state.affordability_table_expanded.get(dep_var, True),
+                    key=dep_var,
+                    caption=f"Best Model: {best_model}" if best_model else None,
+                    header_classes="text-base font-semibold text-slate-800 px-4 py-3",
+                ):
+                    with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                        ui.separator().classes("mb-3")
+                        if status_msg is not None:
+                            ui.label(status_msg).classes("text-sm text-amber-800 italic")
+                        else:
+                            ui.table(
+                                columns=columns,
+                                rows=rows,
+                                row_key="_row_id",
+                            ).props("flat bordered hide-bottom").classes("w-full")
 
         # Bottom Methodology Write-Up
         with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
@@ -2558,6 +2644,8 @@ def render_welcome_tab(
         ),
     ]
 
+    welcome_group = ExpansionGroupController()
+
     with ui.column().classes("w-full gap-4"):
         with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-6"):
             ui.label("Welcome to the U.S. Metro Housing Forecast & Affordability Dashboard").classes(
@@ -2567,83 +2655,88 @@ def render_welcome_tab(
                 "Developed by Evan Smith as a final project deliverable for the Harvard Extension School course CSCI E-116 (Fall 2026)."
             ).classes("text-sm text-slate-600")
 
-        with ui.card().classes("w-full p-6"):
-            ui.label("Purpose").classes("text-xl font-bold text-slate-800 mb-2")
-            ui.separator().classes("mb-3")
-            render_purpose_content()
+        with ui.row().classes("w-full justify-end"):
+            welcome_group.make_button()
 
-        with ui.card().classes("w-full p-6"):
-            ui.label("User Guide + Navigation").classes("text-xl font-bold text-slate-800 mb-2")
-            ui.separator().classes("mb-3")
-            ui.label(
-                "This dashboard contains a lot of information to explore and understand. This section is designed to provide a high-level overview on the purpose of each section and the features it has to offer."
-            ).classes("text-sm text-slate-600 mb-4")
+        with ui.card().classes("w-full p-2"):
+            with welcome_group.add("Purpose", value=True):
+                with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                    ui.separator().classes("mb-3")
+                    render_purpose_content()
 
-            with ui.column().classes("w-full gap-4"):
-                for tab_title, paragraphs, subsections in subsequent_tabs:
-                    target_tab = tab_targets[tab_title]
-                    with ui.column().classes("w-full gap-1 pl-3 border-l-2 border-blue-600"):
-                        with ui.row().classes(
-                            "items-center gap-1 cursor-pointer group w-fit"
-                        ).on("click", lambda t=target_tab: tabs_control.set_value(t)):
-                            ui.label(tab_title).classes(
-                                "text-base font-semibold text-blue-700 "
-                                "group-hover:text-blue-900 group-hover:underline"
-                            )
-                            ui.icon("arrow_forward", size="16px").classes(
-                                "text-blue-700 group-hover:text-blue-900"
-                            )
+        with ui.card().classes("w-full p-2"):
+            with welcome_group.add("User Guide + Navigation", value=True):
+                with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                    ui.separator().classes("mb-3")
+                    ui.label(
+                        "This dashboard contains a lot of information to explore and understand. This section is designed to provide a high-level overview on the purpose of each section and the features it has to offer."
+                    ).classes("text-sm text-slate-600 mb-4")
 
-                        with ui.column().classes("w-full gap-2.5 mt-1"):
-                            for paragraph in paragraphs:
-                                ui.label(paragraph).classes(
-                                    "text-sm text-slate-600 leading-relaxed whitespace-pre-line"
-                                )
+                    with ui.column().classes("w-full gap-4"):
+                        for tab_title, paragraphs, subsections in subsequent_tabs:
+                            target_tab = tab_targets[tab_title]
+                            with ui.column().classes("w-full gap-1 pl-3 border-l-2 border-blue-600"):
+                                with ui.row().classes(
+                                    "items-center gap-1 cursor-pointer group w-fit"
+                                ).on("click", lambda t=target_tab: tabs_control.set_value(t)):
+                                    ui.label(tab_title).classes(
+                                        "text-base font-semibold text-blue-700 "
+                                        "group-hover:text-blue-900 group-hover:underline"
+                                    )
+                                    ui.icon("arrow_forward", size="16px").classes(
+                                        "text-blue-700 group-hover:text-blue-900"
+                                    )
 
-                        if subsections:
-                            with ui.column().classes("w-full gap-3 mt-2 pl-4"):
-                                for sub_title, sub_mode_key, sub_paragraphs in subsections:
-                                    def on_subsection_click(
-                                        m: str = sub_mode_key,
-                                        t: ui.tab = target_tab,
-                                    ) -> None:
-                                        state.compare_view_mode = m
-                                        render_compare_metros.refresh()
-                                        tabs_control.set_value(t)
+                                with ui.column().classes("w-full gap-2.5 mt-1"):
+                                    for paragraph in paragraphs:
+                                        ui.label(paragraph).classes(
+                                            "text-sm text-slate-600 leading-relaxed whitespace-pre-line"
+                                        )
 
-                                    with ui.column().classes(
-                                        "w-full gap-1 pl-3 border-l-2 border-blue-300"
-                                    ):
-                                        with ui.row().classes(
-                                            "items-center gap-1 cursor-pointer group w-fit"
-                                        ).on("click", on_subsection_click):
-                                            ui.label(sub_title).classes(
-                                                "text-sm font-semibold text-blue-700 "
-                                                "group-hover:text-blue-900 group-hover:underline"
-                                            )
-                                            ui.icon("arrow_forward", size="14px").classes(
-                                                "text-blue-700 group-hover:text-blue-900"
-                                            )
+                                if subsections:
+                                    with ui.column().classes("w-full gap-3 mt-2 pl-4"):
+                                        for sub_title, sub_mode_key, sub_paragraphs in subsections:
+                                            def on_subsection_click(
+                                                m: str = sub_mode_key,
+                                                t: ui.tab = target_tab,
+                                            ) -> None:
+                                                state.compare_view_mode = m
+                                                render_compare_metros.refresh()
+                                                tabs_control.set_value(t)
 
-                                        with ui.column().classes("w-full gap-2 mt-0.5"):
-                                            for sub_paragraph in sub_paragraphs:
-                                                ui.label(sub_paragraph).classes(
-                                                    "text-sm text-slate-600 leading-relaxed whitespace-pre-line"
-                                                )
+                                            with ui.column().classes(
+                                                "w-full gap-1 pl-3 border-l-2 border-blue-300"
+                                            ):
+                                                with ui.row().classes(
+                                                    "items-center gap-1 cursor-pointer group w-fit"
+                                                ).on("click", on_subsection_click):
+                                                    ui.label(sub_title).classes(
+                                                        "text-sm font-semibold text-blue-700 "
+                                                        "group-hover:text-blue-900 group-hover:underline"
+                                                    )
+                                                    ui.icon("arrow_forward", size="14px").classes(
+                                                        "text-blue-700 group-hover:text-blue-900"
+                                                    )
 
-        with ui.card().classes("w-full p-6"):
-            ui.label("Source Code").classes("text-xl font-bold text-slate-800 mb-2")
-            ui.separator().classes("mb-3")
-            with ui.row().classes("items-center gap-1 flex-wrap"):
-                ui.label("The source code repository for this dashboard is located here:").classes(
-                    "text-sm text-slate-600 leading-relaxed"
-                )
-                ui.link(
-                    "https://github.com/esmith8/csci116-final-project",
-                    "https://github.com/esmith8/csci116-final-project",
-                    new_tab=True,
-                ).classes("text-sm text-blue-700 hover:text-blue-900 underline break-all")
+                                                with ui.column().classes("w-full gap-2 mt-0.5"):
+                                                    for sub_paragraph in sub_paragraphs:
+                                                        ui.label(sub_paragraph).classes(
+                                                            "text-sm text-slate-600 leading-relaxed whitespace-pre-line"
+                                                        )
 
+        with ui.card().classes("w-full p-2"):
+            with welcome_group.add("Source Code", value=True):
+                with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                    ui.separator().classes("mb-3")
+                    with ui.row().classes("items-center gap-1 flex-wrap"):
+                        ui.label("The source code repository for this dashboard is located here:").classes(
+                            "text-sm text-slate-600 leading-relaxed"
+                        )
+                        ui.link(
+                            "https://github.com/esmith8/csci116-final-project",
+                            "https://github.com/esmith8/csci116-final-project",
+                            new_tab=True,
+                        ).classes("text-sm text-blue-700 hover:text-blue-900 underline break-all")
 
 forecast_plot: ui.plotly | None = None
 
@@ -2828,7 +2921,12 @@ def render_compare_metros() -> None:
                         "grid grid-cols-2 gap-x-4 gap-y-2 items-center"
                     ):
                         # Row 1: Headers
-                        ui.label("Radial Direction (Lower = Better)").classes(
+                        radial_direction_label = (
+                            "Higher = Better"
+                            if state.compare_radial_direction != "center_best"
+                            else "Lower = Better"
+                        )
+                        ui.label(f"Radial Direction ({radial_direction_label})").classes(
                             "text-xs font-bold uppercase tracking-wide text-slate-700"
                         )
                         ui.label("Scale").classes(
@@ -3557,65 +3655,112 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
         render_predictor_usage_body()
 
     with ui.tab_panel(report_tab):
+        report_group = ExpansionGroupController()
         with ui.column().classes("w-full gap-4"):
+            with ui.row().classes("w-full justify-end"):
+                report_group.make_button()
+
             with ui.card().classes("w-full p-2"):
-                with ui.expansion(
-                    "Purpose",
-                    value=False,
-                ).props(
-                    'header-class="text-xl font-bold text-slate-800 px-4 py-3"'
-                ).classes("w-full"):
+                with report_group.add("Purpose", value=False):
                     with ui.column().classes("w-full px-4 pb-4 pt-1"):
                         ui.separator().classes("mb-3")
                         render_purpose_content()
 
-            with ui.card().classes("w-full p-6"):
-                ui.label("Methodology").classes("text-xl font-bold text-slate-800 mb-2")
-                ui.separator().classes("mb-3")
+            with ui.card().classes("w-full p-2"):
+                with report_group.add("Methodology", value=True):
+                    with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                        ui.separator().classes("mb-3")
 
-                with ui.column().classes("w-full gap-3 text-sm text-slate-600 leading-relaxed"):
-                    ui.label(
-                        "Data was collected from various sources, with the following general cleaning steps being applied:"
-                    )
-                    with ui.column().classes("w-full gap-2.5 pl-4"):
-                        ui.label(
-                            "1. Annual data was converted to quarterly using linear interpolation, "
-                            "except for state taxes which remained the same throughout each year."
-                        )
-                        ui.label(
-                            "2. Daily, weekly, biweekly, and monthly data were converted to quarterly by "
-                            "calculating the average value based on the data points associated within each "
-                            "quarter. However, the sum was calculated instead for total values (such as total crime)."
-                        )
-                        with ui.element("div").classes("w-full text-sm text-slate-600 leading-relaxed"):
+                        with ui.column().classes("w-full gap-3 text-sm text-slate-600 leading-relaxed"):
                             ui.label(
-                                "3. If a series had a frequency of quarterly or higher and was not originally "
-                                'seasonally adjusted, then seasonal adjustment was attempted "by using the '
-                                "'statsmodels' library from Python with default parameter settings. The package "
-                                'uses the U.S. Bureau of the Census X-13ARIMA-SEATS Seasonal Adjustment Program"'
-                            ).classes("inline mr-1")
-                            ui.label("(").classes("inline")
-                            ui.link(
-                                "Federal Reserve Bank of St. Louis, FRED, Series SEAT653BPPRIVSA",
-                                "https://fred.stlouisfed.org/series/SEAT653BPPRIVSA",
-                                new_tab=True,
-                            ).classes("inline text-blue-700 hover:text-blue-900 underline")
-                            ui.label(").").classes("inline")
+                                """Initially, my project was going to include around 17 metropolitan statistical areas (MSAs) that I was interested in learning more about for relocation and vacation purposes. Later on, however, I realized that
+                                it would be more prudent and interesting to consider at least on MSA from each state, as this ensures that no stone is left unturned. I generally selected each city by zipping around Google Maps, slowly but surely going through every state
+                                and finding large population centers in locations I found to be interesting. Most of these areas were the largest MSA within their state, but not all of them are (such as Casper, WY and Atlantic City, NJ).
+                                I likely should have double-checked whether Zillow (my selected source for housing/rental price data) had an adequate number of observations for some of these MSAs, as the rental data was insufficient for some localities (more on this later).
+                                Unfortunately, I didn't realize this until later on in my project where it wasn't practical to add in new cities so I instead trained models on the single-family home and condo/co-op prices which all did have a sufficient number of observations (and skipping the rental parts)."""
+                            )
+                            ui.label(
+                                """As I was unsure of what would actually have an effect on housing/rental prices for various MSAs, I opted to cast as wide of a net possible when searching for data sources.
+                                The content of the data I selected spans from total crime (property and violent), builder sentiment, new housing permits authorized, personal consumption expenditures, employment and wages, regional price parities,
+                                electricity/natural gas sales and prices, traffic congestion, state and national GDP, airport traffic, national park recreation visits (for National Parks and Monuments within a 2 hour driving distance of the MSA),
+                                and university enrollment (for selected MSAs with a smaller population)."""
+                            )
+                            ui.label(
+                                """Where possible, I attempted to collect data at the MSA-level since that would (theoretically) have the highest likelihood of having a meaningful relationship with MSA-level housing/rental prices. However, if I couldn't find
+                                the data at the MSA-level then I would add it at the state level or regional level where possible. National-level macroeconomic factors such as GDP, 30-year mortgage rate, federal funds rate, gasoline and diesel prices,
+                                copper prices, lumber prices, and construction material prices were included to control for major national effects that may not be picked up at the MSA or state level."""
+                            )
+                            ui.label(
+                                "The following general cleaning steps were applied to the data collected:"
+                            )
+                            with ui.column().classes("w-full gap-2.5 pl-4"):
+                                ui.label(
+                                    "1. Annual data was converted to quarterly using linear interpolation, "
+                                    "except for state taxes which remained the same throughout each year."
+                                )
+                                ui.label(
+                                    "2. Daily, weekly, biweekly, and monthly data were converted to quarterly by "
+                                    "calculating the average value based on the data points associated within each "
+                                    "quarter. However, the sum was calculated instead for total values (such as total crime)."
+                                )
+                                with ui.element("div").classes("w-full text-sm text-slate-600 leading-relaxed"):
+                                    ui.label(
+                                        "3. If a series had a frequency of quarterly or higher and was not originally "
+                                        'seasonally adjusted, then seasonal adjustment was attempted "by using the '
+                                        "'statsmodels' library from Python with default parameter settings. The package "
+                                        'uses the U.S. Bureau of the Census X-13ARIMA-SEATS Seasonal Adjustment Program"'
+                                    ).classes("inline mr-1")
+                                    ui.label("(").classes("inline")
+                                    ui.link(
+                                        "Federal Reserve Bank of St. Louis, FRED, Series SEAT653BPPRIVSA",
+                                        "https://fred.stlouisfed.org/series/SEAT653BPPRIVSA",
+                                        new_tab=True,
+                                    ).classes("inline text-blue-700 hover:text-blue-900 underline")
+                                    ui.label(").").classes("inline")
+                            
+                            ui.label(
+                                """Unfortunately, it took a significant amount of additional work to both collect and organize the total crime data. This is because there were numerous reporting shifts which occurred over the years, and the only reliable source
+                                tracking this data at a level I could work with ranged from 1960 to 2024. While I likely could have worked with just this data, as I had also used traffic congestion data which ends in 2024, I knew that the crimes were tracked
+                                by the FBI and still publicly available, so I ended falling for the classic sunk cost fallacy and spent multiple days going down the FBI crime data rabbit hole. I originally found their master file for 2025, which seemed very promising but
+                                their included SQL script (which was needed to actually set up the data in a usable format) was broken and I tried prompt engineering fixes for it using Gemini Hydrogen 4.0 just for new errors to show up. Thankfully, though, Gemini Hydrogen 4.0
+                                did suggest to use the FBI's API to get the crime data needed. With literally no other way to find the data I needed for all of the MSAs I was interested in, I had to use python to loop through agency-level API requests for each individual crime for each specified date range.
+                                With 7,076 law enforecment agencies, 7 quarters worth of dates (2025 Q1 - 2026 Q3), and 14 different crimes a grand total of 693,448 API requests were made by running the API request code on two separate machines and leaving them both running overnight for ~72 hours in total.
+                                During the process, one of my API keys got shut down but thankfully the other was running (was using two since the other computer belonged to my parents). I'm not sure why the 1,000 API request per hour limit wasn't enforced during that time period, but I certainly won't complain about that.
+                                For other datasets I wouldn't have put in this much effort to get the most recent, up-to-date information but I truly believed that crime rate would be one of the most interesting and useful predictors for housing and rental prices. This hypothesis primarily
+                                stemmed from my observation in Virginia where less safe neighborhoods and cities (such as Portsmouth, VA where I grew up) were much cheaper than their safer counterparts (I'm looking at you, Chesapeake, VA and Virginia Beach, VA).
+                                """
+                            )
 
-            with ui.card().classes("w-full p-6"):
-                ui.label("Insights").classes("text-xl font-bold text-slate-800 mb-2")
-                ui.separator().classes("mb-3")
-                ui.label("Placeholder for dynamic city forecast summaries and methodology write-up.").classes(
-                    "text-sm text-slate-600 leading-relaxed"
-                )
+                            ui.label(
+                                """Once all of the data was collected and stored in a database, I developed individual tables containing all of the data associated with each city. This involved using any matching key possible, including the city name, state, region ID, airport codes, and variations of MSA codes.
+                                After compiling all of the city tables, some predictors were then lagged/shifted back by as many times as needed to have an observation present for 2026 Q3. This is because I wanted to ensure that models that rely on existing predictor values can still use these variables for forecasting
+                                if they are still useful after these lags. If I hadn't done this shift, then I wouldn't have been able to include interesting predictors like traffic congestion (ended in 2024), regional price parities (ended in 2024), and personal consumption expenditures (ended in 2025).
+                                """
+                            )
+
+                            ui.label(
+                                """Before being included for models, all variables were evaluated for stationarity using the Kwiatkowski–Phillips–Schmidt–Shin (KPSS) unit root test. Nonstationary series were first differenced, although Real GDP (GDPC1 from FRED) was transformed using a growth rate.
+                                Afterward, the caret library in R was used to programmatically remove all variable pairings with a corellation of 0.9 or higher. Additional unnecessary variables were filtered out using an Elastic Net model (with α = 0.7 using the 1 standard error fit) followed by a stepwise selection model using the olsrr ols_step_both_p function.
+                                This multi-stage approach to remove multicollinearity was performed the Elastic Net model sometimes kept too many variables, causing errors downstream and for some models to not be fitted.
+                                It should be noted that variables were considered for principal component analysis (after being transformed for stationarity if necessary), as PCA is in and of itself a variable selection method.
+                                """
+                            )
+
+                            ui.label(
+                                """I chose to include ARIMA and state space models (both level and trend) to serve as a baseline as they only rely on the dependent variable. Both vector autoregression (VAR) and dynamic factor models (DFM) were fitted using the most up-to-date data, whereas 
+                                """
+                            )
 
             with ui.card().classes("w-full p-2"):
-                with ui.expansion(
-                    "AI Usage",
-                    value=True,
-                ).props(
-                    'header-class="text-xl font-bold text-slate-800 px-4 py-3"'
-                ).classes("w-full"):
+                with report_group.add("Insights", value=True):
+                    with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                        ui.separator().classes("mb-3")
+                        ui.label("Placeholder for dynamic city forecast summaries and methodology write-up.").classes(
+                            "text-sm text-slate-600 leading-relaxed"
+                        )
+
+            with ui.card().classes("w-full p-2"):
+                with report_group.add("AI Usage", value=True):
                     with ui.column().classes("w-full px-4 pb-4 pt-1"):
                         ui.separator().classes("mb-3")
                         ui.label(AI_USAGE_TEXT).classes(
@@ -3623,145 +3768,176 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
                         )
 
     with ui.tab_panel(citations_tab):
+        citations_group = ExpansionGroupController()
         with ui.column().classes("w-full gap-4"):
-            with ui.card().classes("w-full p-6"):
-                ui.label("AI Usage").classes("text-xl font-bold text-slate-800 mb-2")
-                ui.separator().classes("mb-3")
-                ui.label(AI_USAGE_TEXT).classes(
-                    "text-sm text-slate-600 leading-relaxed"
-                )
+            with ui.row().classes("w-full justify-end"):
+                citations_group.make_button()
 
-            with ui.card().classes("w-full p-6"):
-                ui.label("Citations").classes("text-xl font-bold text-slate-800 mb-2")
-                ui.separator().classes("mb-3")
-                ui.label("Placeholder for data source citations and modeling disclaimers.").classes(
-                    "text-sm text-slate-600 leading-relaxed"
-                )
+            with ui.card().classes("w-full p-2"):
+                with citations_group.add("AI Usage", value=True):
+                    with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                        ui.separator().classes("mb-3")
+                        ui.label(AI_USAGE_TEXT).classes(
+                            "text-sm text-slate-600 leading-relaxed"
+                        )
 
-            with ui.card().classes("w-full p-6"):
-                ui.label("Data Sources").classes("text-xl font-bold text-slate-800 mb-2")
-                ui.separator().classes("mb-3")
+            with ui.card().classes("w-full p-2"):
+                with citations_group.add("Citations", value=True):
+                    with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                        ui.separator().classes("mb-3")
 
-                data_sources: list[tuple[str, str, list[str]]] = [
-                    (
-                        "Zillow",
-                        "Condo / Co-Op Home Prices, Single-Family Home Prices, Single-Family Rent, Multi-Family Rent",
-                        [
-                            "https://www.zillow.com/research/data/",
-                        ],
-                    ),
-                    (
-                        "Bureau of Economic Analysis",
-                        "Implicit Regional Price Deflator, Regional Price Parities, Personal Consumption Expenditures, State GDP",
-                        [
-                            "https://www.bea.gov/data/by-place-county-metro-local",
-                        ],
-                    ),
-                    (
-                        "Bureau of Labor Statistics",
-                        "Quarterly Census of Employment and Wages, Metropolitan Area Employment and Unemployment",
-                        [
-                            "https://www.bls.gov/cew/downloadable-data-files.htm",
-                            "https://www.bls.gov/web/metro.supp.toc.htm",
-                        ],
-                    ),
-                    (
-                        "Bureau of Transportation Statistics",
-                        "U.S. Airline Traffic by Airport",
-                        [
-                            "https://www.bts.gov/browse-statistical-products-and-data/state-transportation-statistics/us-airline-traffic-airport",
-                        ],
-                    ),
-                    (
-                        "Census Bureau",
-                        "Building Permits Survey - Housing Permits Authorized, American Community Survey - Table S1901 Income in the Past 12 Months (2025)",
-                        [
-                            "https://www.census.gov/construction/bps/index.html",
-                            "https://data.census.gov/table/ACSST1Y2025.S1901?t=Income+(Households,+Families,+Individuals)&g=010XX00US$0400000&tp=true",
-                        ],
-                    ),
-                    (
-                        "Energy Information Administration",
-                        "Electricity, Natural Gas",
-                        [
-                            "https://www.eia.gov/opendata/",
-                        ],
-                    ),
-                    (
-                        "Federal Bureau of Investigation",
-                        "Offenses Known 2025-2026 (Exclusively used their API for data, but this link was useful for better understanding the data)",
-                        [
-                            "https://cde.ucr.cjis.gov/LATEST/webapp/#/pages/downloads",
-                        ],
-                    ),
-                    (
-                        "Google Trends",
-                        "Relative Interest",
-                        [
-                            "https://trends.google.com/trends/",
-                        ],
-                    ),
-                    (
-                        "Institute on Taxation and Economic Policy",
-                        "Historical State Tax Rate Data",
-                        [
-                            "https://itep.org/historical-state-tax-rate-data/",
-                        ],
-                    ),
-                    (
-                        "Jacob Kaplan's Concatenated Files",
-                        "Offenses Known (Total Crime) up through 2024",
-                        [
-                            "https://www.icpsr.umich.edu/sites/icpsr/view/studies/100707/versions/V22",
-                        ],
-                    ),
-                    (
-                        "Lincoln Institute of Land Policy",
-                        "State Property Taxes 2025",
-                        [
-                            "https://www.lincolninst.edu/publications/other/50-state-property-tax-comparison-study-2025/",
-                        ],
-                    ),
-                    (
-                        "National Association of Home Builders",
-                        "NAHB / Wells Fargo Housing Market Index",
-                        [
-                            "https://www.nahb.org/news-and-economics/housing-economics/indices/housing-market-index",
-                        ],
-                    ),
-                    (
-                        "National Park Service",
-                        "National Park / Monument Recreational Visits (My data was obtained using the first link, which isn't working at the moment. The second link appears to contain the same data but it is formatted differently)",
-                        [
-                            r"https://irma.nps.gov/Stats/SSRSReports/Park%20Specific%20Reports/Visitation%20by%20Month?Park=CHIS",
-                            "https://irma.nps.gov/DataStore/Reference/Profile/2317666"
-                        ],
-                    ),
-                    (
-                        "Texas A&M Transportation Institute",
-                        "Urban Mobility Report (Traffic Congestion)",
-                        [
-                            "https://mobility.tamu.edu/umr/data-and-trends/",
-                        ],
-                    ),
-                ]
+                        data_sources: list[tuple[str, str, list[str]]] = [
+                            (
+                                "University of Virginia",
+                                "Principal Component Analysis",
+                                [
+                                    "https://library.virginia.edu/data/articles/principal-component-analysis-pca",
+                                ],
+                            ),
+                        ]
 
-                with ui.column().classes("w-full gap-4"):
-                    for source_name, datasets, urls in data_sources:
-                        with ui.column().classes(
-                            "w-full gap-1 pl-3 border-l-2 border-blue-600"
-                        ):
-                            ui.label(source_name).classes(
-                                "text-base font-semibold text-slate-800"
-                            )
-                            ui.label(datasets).classes(
-                                "text-sm text-slate-600 leading-relaxed"
-                            )
-                            with ui.column().classes("w-full gap-0.5 mt-0.5"):
-                                for url in urls:
-                                    ui.link(url, url, new_tab=True).classes(
-                                        "text-sm text-blue-700 hover:text-blue-900 underline break-all"
+                        with ui.column().classes("w-full gap-4"):
+                            for source_name, datasets, urls in data_sources:
+                                with ui.column().classes(
+                                    "w-full gap-1 pl-3 border-l-2 border-blue-600"
+                                ):
+                                    ui.label(source_name).classes(
+                                        "text-base font-semibold text-slate-800"
                                     )
+                                    ui.label(datasets).classes(
+                                        "text-sm text-slate-600 leading-relaxed"
+                                    )
+                                    with ui.column().classes("w-full gap-0.5 mt-0.5"):
+                                        for url in urls:
+                                            ui.link(url, url, new_tab=True).classes(
+                                                "text-sm text-blue-700 hover:text-blue-900 underline break-all"
+                                            )
+
+            with ui.card().classes("w-full p-2"):
+                with citations_group.add("Data Sources", value=True):
+                    with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                        ui.separator().classes("mb-3")
+
+                        data_sources: list[tuple[str, str, list[str]]] = [
+                            (
+                                "Zillow",
+                                "Condo / Co-Op Home Prices, Single-Family Home Prices, Single-Family Rent, Multi-Family Rent",
+                                [
+                                    "https://www.zillow.com/research/data/",
+                                ],
+                            ),
+                            (
+                                "Bureau of Economic Analysis",
+                                "Implicit Regional Price Deflator, Regional Price Parities, Personal Consumption Expenditures, State GDP",
+                                [
+                                    "https://www.bea.gov/data/by-place-county-metro-local",
+                                ],
+                            ),
+                            (
+                                "Bureau of Labor Statistics",
+                                "Quarterly Census of Employment and Wages, Metropolitan Area Employment and Unemployment",
+                                [
+                                    "https://www.bls.gov/cew/downloadable-data-files.htm",
+                                    "https://www.bls.gov/web/metro.supp.toc.htm",
+                                ],
+                            ),
+                            (
+                                "Bureau of Transportation Statistics",
+                                "U.S. Airline Traffic by Airport",
+                                [
+                                    "https://www.bts.gov/browse-statistical-products-and-data/state-transportation-statistics/us-airline-traffic-airport",
+                                ],
+                            ),
+                            (
+                                "Census Bureau",
+                                "Building Permits Survey - Housing Permits Authorized, American Community Survey - Table S1901 Income in the Past 12 Months (2025)",
+                                [
+                                    "https://www.census.gov/construction/bps/index.html",
+                                    "https://data.census.gov/table/ACSST1Y2025.S1901?t=Income+(Households,+Families,+Individuals)&g=010XX00US$0400000&tp=true",
+                                ],
+                            ),
+                            (
+                                "Energy Information Administration",
+                                "Electricity, Natural Gas",
+                                [
+                                    "https://www.eia.gov/opendata/",
+                                ],
+                            ),
+                            (
+                                "Federal Bureau of Investigation",
+                                "Offenses Known 2025-2026 (Exclusively used their API for data, but this link was useful for better understanding the data)",
+                                [
+                                    "https://cde.ucr.cjis.gov/LATEST/webapp/#/pages/downloads",
+                                ],
+                            ),
+                            (
+                                "Google Trends",
+                                "Relative Interest",
+                                [
+                                    "https://trends.google.com/trends/",
+                                ],
+                            ),
+                            (
+                                "Institute on Taxation and Economic Policy",
+                                "Historical State Tax Rate Data",
+                                [
+                                    "https://itep.org/historical-state-tax-rate-data/",
+                                ],
+                            ),
+                            (
+                                "Jacob Kaplan's Concatenated Files",
+                                "Offenses Known (Total Crime) up through 2024",
+                                [
+                                    "https://www.icpsr.umich.edu/sites/icpsr/view/studies/100707/versions/V22",
+                                ],
+                            ),
+                            (
+                                "Lincoln Institute of Land Policy",
+                                "State Property Taxes 2025",
+                                [
+                                    "https://www.lincolninst.edu/publications/other/50-state-property-tax-comparison-study-2025/",
+                                ],
+                            ),
+                            (
+                                "National Association of Home Builders",
+                                "NAHB / Wells Fargo Housing Market Index",
+                                [
+                                    "https://www.nahb.org/news-and-economics/housing-economics/indices/housing-market-index",
+                                ],
+                            ),
+                            (
+                                "National Park Service",
+                                "National Park / Monument Recreational Visits (My data was obtained using the first link, which isn't working at the moment. The second link appears to contain the same data but it is formatted differently)",
+                                [
+                                    r"https://irma.nps.gov/Stats/SSRSReports/Park%20Specific%20Reports/Visitation%20by%20Month?Park=CHIS",
+                                    "https://irma.nps.gov/DataStore/Reference/Profile/2317666"
+                                ],
+                            ),
+                            (
+                                "Texas A&M Transportation Institute",
+                                "Urban Mobility Report (Traffic Congestion)",
+                                [
+                                    "https://mobility.tamu.edu/umr/data-and-trends/",
+                                ],
+                            ),
+                        ]
+
+                        with ui.column().classes("w-full gap-4"):
+                            for source_name, datasets, urls in data_sources:
+                                with ui.column().classes(
+                                    "w-full gap-1 pl-3 border-l-2 border-blue-600"
+                                ):
+                                    ui.label(source_name).classes(
+                                        "text-base font-semibold text-slate-800"
+                                    )
+                                    ui.label(datasets).classes(
+                                        "text-sm text-slate-600 leading-relaxed"
+                                    )
+                                    with ui.column().classes("w-full gap-0.5 mt-0.5"):
+                                        for url in urls:
+                                            ui.link(url, url, new_tab=True).classes(
+                                                "text-sm text-blue-700 hover:text-blue-900 underline break-all"
+                                            )
 
             fred_series = repo.get_fred_series()
             fred_series_entries = build_fred_series_entries(
@@ -3769,57 +3945,57 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
                 FRED_GROUP_HEADERS,
             )
 
-            with ui.card().classes("w-full p-6"):
-                with ui.row().classes("w-full justify-between items-baseline flex-wrap gap-2 mb-2"):
-                    ui.label(
-                        "Data Sources - Federal Reserve Bank of St. Louis FRED Series Codes"
-                    ).classes("text-xl font-bold text-slate-800")
-                    ui.label(f"{len(fred_series)} series").classes(
-                        "text-xs font-medium text-slate-500"
-                    )
-                ui.separator().classes("mb-3")
+            with ui.card().classes("w-full p-2"):
+                with citations_group.add(
+                    "Data Sources - Federal Reserve Bank of St. Louis FRED Series Codes",
+                    value=True,
+                    caption=f"{len(fred_series)} series",
+                ):
+                    with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                        ui.separator().classes("mb-3")
 
-                with ui.column().classes("w-full gap-2"):
-                    if not fred_series_entries:
-                        ui.label(
-                            "No FRED series codes found in fred_info."
-                        ).classes("text-sm text-slate-500 italic")
-                    else:
-                        for entry_label, group_items in fred_series_entries:
-                            if group_items is not None:
-                                with ui.expansion(
-                                    entry_label,
-                                    caption=f"{len(group_items)} series",
-                                    value=False,
-                                ).props(
-                                    'dense header-class="text-base font-semibold text-slate-800"'
-                                ).classes(
-                                    "w-full border-l-2 border-blue-600 bg-slate-50 rounded-r"
-                                ):
-                                    with ui.column().classes(
-                                        "w-full gap-1 pl-4 pr-3 py-2"
-                                    ):
-                                        for series_text in group_items:
-                                            ui.label(series_text).classes(
-                                                "text-sm text-slate-600 leading-relaxed"
-                                            )
+                        with ui.column().classes("w-full gap-2"):
+                            if not fred_series_entries:
+                                ui.label(
+                                    "No FRED series codes found in fred_info."
+                                ).classes("text-sm text-slate-500 italic")
                             else:
-                                ui.label(entry_label).classes(
-                                    "text-sm text-slate-600 leading-relaxed pl-3 border-l-2 border-slate-300"
-                                )
+                                for entry_label, group_items in fred_series_entries:
+                                    if group_items is not None:
+                                        with ui.expansion(
+                                            entry_label,
+                                            caption=f"{len(group_items)} series",
+                                            value=False,
+                                        ).props(
+                                            'dense header-class="text-base font-semibold text-slate-800"'
+                                        ).classes(
+                                            "w-full border-l-2 border-blue-600 bg-slate-50 rounded-r"
+                                        ):
+                                            with ui.column().classes(
+                                                "w-full gap-1 pl-4 pr-3 py-2"
+                                            ):
+                                                for series_text in group_items:
+                                                    ui.label(series_text).classes(
+                                                        "text-sm text-slate-600 leading-relaxed"
+                                                    )
+                                    else:
+                                        ui.label(entry_label).classes(
+                                            "text-sm text-slate-600 leading-relaxed pl-3 border-l-2 border-slate-300"
+                                        )
 
-            with ui.card().classes("w-full p-6"):
-                ui.label("Icons & Visual Assets").classes("text-xl font-bold text-slate-800 mb-2")
-                ui.separator().classes("mb-3")
-                with ui.row().classes("items-center gap-1 flex-wrap"):
-                    ui.label(
-                        'Application icon ("House on fire" public domain vector clipart) sourced from Public Domain Vectors:'
-                    ).classes("text-sm text-slate-600 leading-relaxed")
-                    ui.link(
-                        "https://publicdomainvectors.org/en/free-clipart/House-on-fire/78258.html",
-                        "https://publicdomainvectors.org/en/free-clipart/House-on-fire/78258.html",
-                        new_tab=True,
-                    ).classes("text-sm text-blue-700 hover:text-blue-900 underline break-all")
+            with ui.card().classes("w-full p-2"):
+                with citations_group.add("Icons & Visual Assets", value=True):
+                    with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                        ui.separator().classes("mb-3")
+                        with ui.row().classes("items-center gap-1 flex-wrap"):
+                            ui.label(
+                                'Application icon ("House on fire" public domain vector clipart) sourced from Public Domain Vectors:'
+                            ).classes("text-sm text-slate-600 leading-relaxed")
+                            ui.link(
+                                "https://publicdomainvectors.org/en/free-clipart/House-on-fire/78258.html",
+                                "https://publicdomainvectors.org/en/free-clipart/House-on-fire/78258.html",
+                                new_tab=True,
+                            ).classes("text-sm text-blue-700 hover:text-blue-900 underline break-all")
 
 
 if __name__ in {"__main__", "__mp_main__"}:
