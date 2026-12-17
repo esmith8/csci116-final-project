@@ -1,0 +1,5 @@
+census_region,rental_vacancy_rate_fred,homeowner_vacancy_rate_fred,homeownership_rate_fred
+Northeast,RRVRNEQ156N,RHVRNEQ156N,RHORNEQ156N
+Midwest,RRVRMWQ156N,RHVRMWQ156N,RHORMWQ156N
+West,RRVRWEQ156N,RHVRWEQ156N,RHORWEQ156N
+South,RRVRSOQ156N,RHVRSOQ156N,RHORSOQ156N

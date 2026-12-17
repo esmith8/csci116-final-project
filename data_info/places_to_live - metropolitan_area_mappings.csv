@@ -1,0 +1,63 @@
+city,state,state_full,traffic_congestion_urban_area,region_id,national_park1,national_park2,national_park3,national_park4,private_housing_units_permit_code_sa_fred,msa,college1,college2,college3,airport_code1,airport_code2,population_fred,laus_code,st_fips_code,area_fips_code,qcew_msa_code,consumer_price_index_all_items_fred,notes,tourism_website
+Albuquerque,NM,New Mexico,Albuquerque NM,394312,,,,,ALBU735BPPRIVSA,,,,,ABQ,,ABQPOP,MT3510740000000,35,10740,C1074,,,https://www.visitalbuquerque.org/
+Anchorage,AK,Alaska,Anchorage AK,394327,,,,,ANCH202BPPRIVSA,,University of Alaska Anchorage,,,ANC,,ANCPOP,MT0211260000000,02,11260,C1126,CUUSA427SA0,CPI is semiannual (Urban AK),https://www.anchorage.net/
+Atlanta,GA,Georgia,Atlanta GA,394347,,,,,ATLA013BPPRIVSA,,,,,ATL,,ATLPOP,MT1312060000000,13,12060,C1206,CUURA319SA0,CPI starts December 1997 (big break in between),https://discoveratlanta.com/
+Atlantic City,NJ,New Jersey,Atlantic City NJ,394348,,,,,ATLA134BPPRIVSA,,,,,ACY,,ACTPOP,MT3412100000000,34,12100,C1210,,,https://www.acnj.gov/page/about-atlantic-city
+Baltimore,MD,Maryland,Baltimore MD,394358,,,,,BALT524BPPRIVSA,,,,,BWI,,BTMPOP,MT2412580000000,24,12580,C1258,,CPI Source: https://www.bls.gov/cpi/regional-resources.htm,https://baltimore.org/
+Birmingham,AL,Alabama,Birmingham AL,394388,,,,,BIRM801BPPRIVSA,,,,,BHM,,BIRPOP,MT0113820000000,01,13820,C1382,,,https://inbirmingham.com/
+Boston,MA,Massachusetts,Boston MA-NH-RI,394404,,,,,BOST625BPPRIVSA,,,,,BOS,,BOSPOP,MT2514460000000,25,14460,C1446,CUURA103SA0E,,https://content.boston.gov/visiting-boston#explore
+Burlington,VT,Vermont,Burlington VT,394429,,,,,,,University of Vermont,,,BTV,,BUVPOP,MT5015540000000,50,15540,C1554,,,https://www.helloburlingtonvt.com/
+Casper,WY,Wyoming,Casper WY,394445,,,,,,,,,,CPR,,CSPPOP,MT5616220000000,56,16220,C1622,,,https://www.visitcasper.com/
+Charleston,WV,West Virginia,Charleston WV,394455,New River Gorge,,,,,,,,,CRW,,CHRPOP,MT5416620000000,54,16620,C1662,,,https://charlestonwv.com/outdoor-adventure/
+Charleston,SC,South Carolina,Charleston-North Charleston SC,394457,Congaree,,,,CHAR745BPPRIVSA,,,,,CHS,,CRLPOP,MT4516700000000,45,16700,C1670,,,https://www.charlestoncvb.com/
+Charlotte,NC,North Carolina,Charlotte NC-SC,394458,Congaree,,,,CHAR737BPPRIVSA,,,,,CLT,,CGRPOP,MT3716740000000,37,16740,C1674,,,https://www.charlottesgotalot.com/things-to-do
+Chicago,IL,Illinois,Chicago IL-IN,394463,Indiana Dunes,,,,CHIC917BPPRIVSA,,,,,ORD,MDW,CHIPOP,MT1716980000000,17,16980,C1698,CUURA207SA0,,https://www.choosechicago.com/
+Cincinnati,OH,Ohio,Cincinnati OH-KY-IN,394466,,,,,CINC139BPPRIVSA,,,,,CVG,,CTIPOP,MT3917140000000,39,17140,C1714,,,https://www.visitcincy.com/
+Cleveland,OH,Ohio,Cleveland OH,394475,Cuyahoga Valley,,,,CLEV439BPPRIVSA,,,,,CLE,,CLEVEPOP,MT3917410000000,39,17410,C1741,,,https://www.clevelandohio.gov/explore/about-cleveland
+Columbia,SC,South Carolina,Columbia SC,394486,Congaree,,,,COLU945BPPRIVSA,,University of South Carolina Columbia,,,CAE,,CBAPOP,MT4517900000000,45,17900,C1790,,,https://discoversouthcarolina.com/columbia
+Dallas,TX,Texas,Dallas-Fort Worth-Arlington TX,394514,,,,,DALL148BPPRIVSA,,,,,DFW,,DFWPOP,MT4819100000000,48,19100,C1910,CUURA316SA0,,https://www.visitdallas.com/
+Denver,CO,Colorado,Denver-Aurora CO,394530,Rocky Mountain,,,,DENV708BPPRIVSA,,,,,DEN,,DNVPOP,MT0819740000000,08,19740,C1974,CUUSA433SA0,CPI is annual,https://visitdenver.com/
+Des Moines,IA,Iowa,Des Moines IA,394531,,,,,DESM719BPPRIVSA,,,,,DSM,,DEMPOP,MT1919780000000,19,19780,C1978,,,https://www.catchdesmoines.com/
+Detroit,MI,Michigan,Detroit MI,394532,,,,,DETR826BPPRIVSA,,,,,DTW,,DWLPOP,MT2619820000000,26,19820,C1982,CUURA208SA0,,https://visitdetroit.com/
+Dover,DE,Delaware,Dover DE,394539,,,,,DOVE110BPPRIVSA,,,,,,,DVRPOP,MT1020100000000,10,20100,C2010,,,https://www.visitdelaware.com/places/dover/
+Fargo,ND,North Dakota,Fargo ND-MN,394585,,,,,,,North Dakota State University,,,FAR,,FARPOP,MT3822020000000,38,22020,C2202,,,https://www.fargomoorhead.org/
+Honolulu,HI,Hawaii,Honolulu HI,753924,,,,,,,,,,HNL,,HIHONO7POP,MT1546520000000,15,46520,C4652,CUUSA426SA0S,CPI is semiannual (Urban HI),https://www.honolulu.gov/visitor-information/
+Houston,TX,Texas,Houston TX,394692,,,,,HOUS448BPPRIVSA,,,,,IAH,,HTNPOP,MT4826420000000,48,26420,C2642,CUURA318SA0,,https://www.visithoustontexas.com/
+Huntsville,AL,Alabama,Huntsville AL,394698,,,,,,,,,,HSV,,HUNPOP,MT0126620000000,01,26620,C2662,,,https://www.huntsville.org/
+Idaho Falls,ID,Idaho,Idaho Falls ID,394703,Grand Teton,Yellowstone,Craters of the Moon,,,,,,,IDA,,IDFPOP,MT1626820000000,16,26820,C2682,,,https://visitidahofalls.com/
+Indianapolis,IN,Indiana,Indianapolis IN,394705,,,,,INDI918BPPRIVSA,,,,,IND,,INDPOP,MT1826900000000,18,26900,C2690,,,https://www.visitindy.com/
+Jackson,MS,Mississippi,Jackson MS,394711,,,,,,,,,,JAN,,JASPOP,MT2827140000000,28,27140,C2714,,,https://www.visitjackson.com/
+Kansas City,MO,Missouri,Kansas City MO-KS,394735,,,,,KANS129BPPRIVSA,,,,,MCI,,KNCPOP,MT2928140000000,29,28140,C2814,,,https://www.visitkc.com/
+Knoxville,TN,Tennessee,Knoxville TN,394753,Great Smoky Mountains,,,,,,University of Tennessee Knoxville,,,TYS,,KNXPOP,MT4728940000000,47,28940,C2894,,,https://www.visitknoxville.com/
+Las Vegas,NV,Nevada,Las Vegas-Henderson NV,394775,Death Valley,,,,LASV832BPPRIVSA,,,,,LAS,,LSVPOP,MT3229820000000,32,29820,C2982,,,https://www.visitlasvegas.com/
+Little Rock,AR,Arkansas,Little Rock AR,394798,Hot Springs,,,,,,,,,LIT,,LRSPOP,MT0530780000000,05,30780,C3078,,,https://www.littlerock.com/
+Los Angeles,CA,California,Los Angeles-Long Beach-Anaheim CA,753899,Channel Islands,,,,LOSA106BPPRIVSA,,,,,LAX,,LNAPOP,MT0631080000000,06,31080,C3108,,,https://www.discoverlosangeles.com/
+Louisville,KY,Kentucky,Louisville-Jefferson County KY-IN,394807,Mammoth Cave,,,,LOIBPPRIVSA,,,,,SDF,,LOIPOP,MT2131140000000,21,31140,C3114,,,https://www.gotolouisville.com/
+Manchester,NH,New Hampshire,Manchester NH,394820,,,,,,,,,,MHT,,MNHPOP,MT3331700000000,33,31700,C3170,,,https://www.manchesternh.gov/Visitors
+Memphis,TN,Tennessee,Memphis TN-MS-AR,394849,,,,,MPHBPPRIVSA,,,,,MEM,,MPHPOP,MT4732820000000,47,32820,C3282,,,https://wearememphis.com/
+Miami,FL,Florida,Miami FL,394856,Everglades,Biscayne,,,MIAM112BPPRIVSA,,,,,MIA,,MIMPOP,MT1233100000000,12,33100,C3310,CUURA320SA0,,https://www.miamiandbeaches.com/
+Milwaukee,WI,Wisconsin,Milwaukee WI,394862,,,,,MILW355BPPRIVSA,,,,,MKE,,MWKPOP,MT5533340000000,55,33340,C3334,,,https://www.visitmilwaukee.org/
+Minneapolis,MN,Minnesota,Minneapolis-St. Paul MN-WI,394865,,,,,MINN427BPPRIVSA,,,,,MSP,,MSPPOP,MT2733460000000,27,33460,C3346,CUUSA211SA0S,CPI is semiannual,https://www.minneapolis.org/
+Missoula,MT,Montana,Missoula MT,394867,,,,,MISS530BPPRIVSA,,Montana University System Missoula,,,MSO,,MILPOP,MT3033540000000,30,33540,C3354,,,https://destinationmissoula.org/
+New Haven,CT,Connecticut,New Haven CT,394908,,,,,,,,,,HVN,,NHMPOP,MT0935300000000,09,35300,C3530,,,https://visitnewhaven.com/
+New Orleans,LA,Louisiana,New Orleans LA,394910,,,,,NEWO322BPPRIVSA,,,,,MSY,,NORPOP,MT2235380000000,22,35380,C3538,,,https://www.neworleans.com/
+New York,NY,New York,New York-Newark NY-NJ-CT,394913,,,,,NEWY636BPPRIVSA,,,,,JFK,EWR,NYTPOP,MT3635620000000,36,35620,C3562,CUURA101SA0,,https://www.nyctourism.com/
+Norfolk,VA,Virginia,Virginia Beach VA,395194,,,,,VIRG251BPPRIVSA,,,,,ORF,PHF,NFKPOP,MT5147260000000,51,47260,C4726,,,https://www.visitnorfolk.com/
+Omaha,NE,Nebraska,Omaha NE-IA,394938,,,,,OMAH531BPPRIVSA,,,,,OMA,,OMAPOP,MT3136540000000,31,36540,C3654,,,https://www.visitomaha.com/
+Philadelphia,PA,Pennsylvania,Philadelphia PA-NJ-DE-MD,394974,,,,,PHIL942BPPRIVSA,,,,,PHL,,PCWPOP,MT4237980000000,42,37980,C3798,CUURA102SA0,,https://www.visitphilly.com/
+Phoenix,AZ,Arizona,Phoenix-Mesa AZ,394976,Saguaro,,,,PHOE004BPPRIVSA,,,,,PHX,,PHXPOP,MT0438060000000,04,38060,C3806,CUUSA429SA0S,CPI is semiannual,https://www.visitphoenix.com/
+Pittsburgh,PA,Pennsylvania,Pittsburgh PA,394982,Cuyahoga Valley,,,,PITT342BPPRIVSA,,,,,PIT,,PITPOP,MT4238300000000,42,38300,C3830,,,https://www.visitpittsburgh.com/
+Portland,OR,Oregon,Portland OR-WA,394998,,,,,PORT941BPPRIVSA,,,,,PDX,,PORPOP,MT4138900000000,41,38900,C3890,,,https://www.travelportland.com/
+Portland,ME,Maine,Portland ME,394997,,,,,,,,,,PWM,,PTLPOP,MT2338860000000,23,38860,C3886,,,https://www.visitportland.com/
+Providence,RI,Rhode Island,Providence RI-MA,395005,,,,,,,,,,PVD,,PRIPOP,MT4439300000000,44,39300,C3930,,,https://www.goprovidence.com/things-to-do/
+Rapid City,SD,South Dakota,Rapid City SD,395013,Wind Cave,Badlands,Jewel Cave,Mount Rushmore,,,,,,RAP,,RPCPOP,MT4639660000000,46,39660,C3966,,,https://www.visitrapidcity.com/
+Salt Lake City,UT,Utah,Salt Lake City-West Valley City UT,395053,,,,,SALT649BPPRIVSA,,,,,SLC,,SLCPOP,MT4941620000000,49,41620,C4162,,,https://www.visitsaltlake.com/
+San Antonio,TX,Texas,San Antonio TX,395055,,,,,SANA748BPPRIVSA,,,,,SAT,,SATPOP,MT4841700000000,48,41700,C4170,,,https://www.visitsanantonio.com/
+San Francisco,CA,California,San Francisco-Oakland CA,395057,,,,,SANF806BPPRIVSA,,,,,SFO,OAK,SFCPOP,MT0641860000000,06,41860,C4186,CUURA422SA0,,https://www.sftravel.com/
+Seattle,WA,Washington,Seattle WA,395078,Mount Rainier,,,,SEAT653BPPRIVSA,,,,,SEA,BFI,STWPOP,MT5342660000000,53,42660,C4266,CUURA423SA0,CPI starts December 1997 (big break in between),https://visitseattle.org/
+St. George,UT,Utah,St. George UT,395119,Zion,,,,,,,,,SGU,,STGPOP,MT4941100000000,49,41100,C4110,,,https://greaterzion.com/
+St. Louis,MO,Missouri,St. Louis MO-IL,395121,Gateway Arch,,,,STLBPPRIVSA,,,,,STL,,STLPOP,MT2941180000000,29,41180,C4118,CUUSA209SA0,CPI is semiannual,https://explorestlouis.com/
+Tucson,AZ,Arizona,Tucson AZ,395167,Saguaro,,,,TUCS004BPPRIVSA,,,,,TUS,,TUCPOP,MT0446060000000,04,46060,C4606,,,https://www.visittucson.org/
+Tulsa,OK,Oklahoma,Tulsa OK,395169,,,,,TULS140BPPRIVSA,,,,,TUL,,TULPOP,MT4046140000000,40,46140,C4614,,,https://www.visittulsa.com/
+Washington,DC,District of Columbia,Washington DC-VA-MD,395209,Shenandoah,,,,WASH911BPPRIVSA,,,,,IAD,DCA,WSHPOP,MT1147900000000,11,47900,C4790,,,https://washington.org/
+Wichita,KS,Kansas,Wichita KS,395224,,,,,,,,,,ICT,,WICPOP,MT2048620000000,20,48620,C4862,,,https://www.visitwichita.com/
