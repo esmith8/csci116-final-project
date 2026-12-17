@@ -302,6 +302,29 @@ class HousingRepository:
                 df = pd.read_sql_query(query, conn)
             self._fred_lookup = dict(zip(df["fred_code"].astype(str), df["title"].astype(str)))
         return self._fred_lookup
+    
+    def get_fred_series(self) -> list[tuple[str, str]]:
+        """Load all non-empty (title, fred_code) pairs from fred_info, sorted alphabetically by title."""
+        query = """
+            SELECT fred_code, title
+            FROM fred_info
+            WHERE fred_code IS NOT NULL
+              AND title IS NOT NULL
+              AND TRIM(fred_code) != ''
+              AND TRIM(title) != ''
+        """
+        with sqlite3.connect(self.housing_db) as conn:
+            df = pd.read_sql_query(query, conn)
+
+        if df.empty:
+            return []
+
+        series = [
+            (str(title).strip(), str(code).strip())
+            for code, title in zip(df["fred_code"], df["title"])
+        ]
+        series.sort(key=lambda item: (item[0].lower(), item[1].lower()))
+        return series
 
     def get_metro_mappings(self) -> pd.DataFrame:
         """Load city, state, and region_id mappings from housing_data.db."""

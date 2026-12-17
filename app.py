@@ -60,6 +60,20 @@ FILING_STATUS_OPTIONS: dict[str, str] = {
 DEFAULT_COMPARE_REGION_IDS: list[int] = [394404, 394514, 753899]
 DEFAULT_HISTORICAL_QUARTERS = 8  # 2 years (8 quarters) before the forecast
 
+FRED_GROUP_HEADERS: list[str] = sorted(
+    [
+        "Consumer Price Index",
+        "Home Vacancy Rate",
+        "Homeowner Vacancy Rate",
+        "Homeownership Rate",
+        "New Private Housing Structures",
+        "New Private Housing Units Authorized",
+        "Rental Vacancy Rate",
+        "Resident Population",
+    ],
+    key=str.lower,
+)
+
 
 @dataclass
 class AppState:
@@ -414,6 +428,41 @@ def format_year_ranges(years: list[int]) -> str:
             start = prev = yr
     ranges.append(f"{start}–{prev}" if start != prev else str(start))
     return ", ".join(ranges)
+
+def build_fred_series_entries(
+    fred_series: list[tuple[str, str]],
+    group_headers: list[str],
+) -> list[tuple[str, list[str] | None]]:
+    """Group matching FRED series under alphabetical dropdown headers alongside standalone entries."""
+    sorted_headers = sorted(group_headers, key=str.lower)
+    match_order = sorted(sorted_headers, key=len, reverse=True)
+    grouped: dict[str, list[tuple[str, str]]] = {h: [] for h in sorted_headers}
+    standalone: list[tuple[str, str]] = []
+
+    for title, code in fred_series:
+        title_lower = title.lower()
+        matched_header = next(
+            (h for h in match_order if h.lower() in title_lower),
+            None,
+        )
+        if matched_header is not None:
+            grouped[matched_header].append((title, code))
+        else:
+            standalone.append((title, code))
+
+    combined: list[tuple[str, str, list[str] | None]] = []
+    for header in sorted_headers:
+        items = grouped[header]
+        if items:
+            items.sort(key=lambda item: (item[0].lower(), item[1].lower()))
+            formatted_items = [f"{title} ({code})" for title, code in items]
+            combined.append((header.lower(), header, formatted_items))
+
+    for title, code in standalone:
+        combined.append((title.lower(), f"{title} ({code})", None))
+
+    combined.sort(key=lambda item: (item[0], item[1].lower()))
+    return [(label, items) for _, label, items in combined]
 
 def format_history_readout(quarters: int, max_quarters: int) -> str:
     years = quarters / 4.0
@@ -3500,11 +3549,179 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
     with ui.tab_panel(citations_tab):
         with ui.column().classes("w-full gap-4"):
             with ui.card().classes("w-full p-6"):
-                ui.label("Citations & Disclaimers").classes("text-xl font-bold text-slate-800 mb-2")
+                ui.label("Citations").classes("text-xl font-bold text-slate-800 mb-2")
                 ui.separator().classes("mb-3")
                 ui.label("Placeholder for data source citations and modeling disclaimers.").classes(
                     "text-sm text-slate-600 leading-relaxed"
                 )
+
+            with ui.card().classes("w-full p-6"):
+                ui.label("Data Sources").classes("text-xl font-bold text-slate-800 mb-2")
+                ui.separator().classes("mb-3")
+
+                data_sources: list[tuple[str, str, list[str]]] = [
+                    (
+                        "Zillow",
+                        "Condo / Co-Op Home Prices, Single-Family Home Prices, Single-Family Rent, Multi-Family Rent",
+                        [
+                            "https://www.zillow.com/research/data/",
+                        ],
+                    ),
+                    (
+                        "Bureau of Economic Analysis",
+                        "Implicit Regional Price Deflator, Regional Price Parities, Personal Consumption Expenditures, State GDP",
+                        [
+                            "https://www.bea.gov/data/by-place-county-metro-local",
+                        ],
+                    ),
+                    (
+                        "Bureau of Labor Statistics",
+                        "Quarterly Census of Employment and Wages, Metropolitan Area Employment and Unemployment",
+                        [
+                            "https://www.bls.gov/cew/downloadable-data-files.htm",
+                            "https://www.bls.gov/web/metro.supp.toc.htm",
+                        ],
+                    ),
+                    (
+                        "Bureau of Transportation Statistics",
+                        "U.S. Airline Traffic by Airport",
+                        [
+                            "https://www.bts.gov/browse-statistical-products-and-data/state-transportation-statistics/us-airline-traffic-airport",
+                        ],
+                    ),
+                    (
+                        "Census Bureau",
+                        "Building Permits Survey (BPS) - Housing Permits Authorized, American Community Survey - Table S1901 Income in the Past 12 Months (2025)",
+                        [
+                            "https://www.census.gov/construction/bps/index.html",
+                            "https://data.census.gov/table/ACSST1Y2025.S1901?t=Income+(Households,+Families,+Individuals)&g=010XX00US$0400000&tp=true",
+                        ],
+                    ),
+                    (
+                        "Energy Information Administration",
+                        "Electricity, Natural Gas",
+                        [
+                            "https://www.eia.gov/opendata/",
+                        ],
+                    ),
+                    (
+                        "Federal Bureau of Investigation",
+                        "Offenses Known 2025-2026 (Exclusively used their API for data, but this link was useful for better understanding the data)",
+                        [
+                            "https://cde.ucr.cjis.gov/LATEST/webapp/#/pages/downloads",
+                        ],
+                    ),
+                    (
+                        "Google Trends",
+                        "Relative Interest",
+                        [
+                            "https://trends.google.com/trends/",
+                        ],
+                    ),
+                    (
+                        "Institute on Taxation and Economic Policy",
+                        "Historical State Tax Rate Data",
+                        [
+                            "https://itep.org/historical-state-tax-rate-data/",
+                        ],
+                    ),
+                    (
+                        "Jacob Kaplan's Concatenated Files",
+                        "Offenses Known (Total Crime) up through 2024",
+                        [
+                            "https://www.icpsr.umich.edu/sites/icpsr/view/studies/100707/versions/V22",
+                        ],
+                    ),
+                    (
+                        "Lincoln Institute of Land Policy",
+                        "State Property Taxes 2025",
+                        [
+                            "https://www.lincolninst.edu/publications/other/50-state-property-tax-comparison-study-2025/",
+                        ],
+                    ),
+                    (
+                        "National Association of Home Builders",
+                        "NAHB / Wells Fargo Housing Market Index",
+                        [
+                            "https://www.nahb.org/news-and-economics/housing-economics/indices/housing-market-index",
+                        ],
+                    ),
+                    (
+                        "National Park Service",
+                        "National Park / Monument Recreational Visits (My data was obtained using the first link, which isn't working at the moment. The second link appears to contain the same data but it is formatted differently)",
+                        [
+                            r"https://irma.nps.gov/Stats/SSRSReports/Park%20Specific%20Reports/Visitation%20by%20Month?Park=CHIS",
+                            "https://irma.nps.gov/DataStore/Reference/Profile/2317666"
+                        ],
+                    ),
+                    (
+                        "Texas A&M Transportation Institute",
+                        "Urban Mobility Report (Traffic Congestion)",
+                        [
+                            "https://mobility.tamu.edu/umr/data-and-trends/",
+                        ],
+                    ),
+                ]
+
+                with ui.column().classes("w-full gap-4"):
+                    for source_name, datasets, urls in data_sources:
+                        with ui.column().classes(
+                            "w-full gap-1 pl-3 border-l-2 border-blue-600"
+                        ):
+                            ui.label(source_name).classes(
+                                "text-base font-semibold text-slate-800"
+                            )
+                            ui.label(datasets).classes(
+                                "text-sm text-slate-600 leading-relaxed"
+                            )
+                            with ui.column().classes("w-full gap-0.5 mt-0.5"):
+                                for url in urls:
+                                    ui.link(url, url, new_tab=True).classes(
+                                        "text-sm text-blue-700 hover:text-blue-900 underline break-all"
+                                    )
+
+            fred_series = repo.get_fred_series()
+            fred_series_entries = build_fred_series_entries(
+                fred_series,
+                FRED_GROUP_HEADERS,
+            )
+
+            with ui.card().classes("w-full p-2"):
+                with ui.expansion(
+                    "Data Sources - Federal Reserve Bank of St. Louis FRED Series Codes",
+                    caption=f"{len(fred_series)} series",
+                    value=False,
+                ).props(
+                    'header-class="text-xl font-bold text-slate-800 px-4 py-3"'
+                ).classes("w-full"):
+                    with ui.column().classes("w-full gap-2 px-4 pb-4 pt-1"):
+                        if not fred_series_entries:
+                            ui.label(
+                                "No FRED series codes found in fred_info."
+                            ).classes("text-sm text-slate-500 italic")
+                        else:
+                            for entry_label, group_items in fred_series_entries:
+                                if group_items is not None:
+                                    with ui.expansion(
+                                        entry_label,
+                                        caption=f"{len(group_items)} series",
+                                        value=False,
+                                    ).props(
+                                        'dense header-class="text-base font-semibold text-slate-800"'
+                                    ).classes(
+                                        "w-full border-l-2 border-blue-600 bg-slate-50 rounded-r"
+                                    ):
+                                        with ui.column().classes(
+                                            "w-full gap-1 pl-4 pr-3 py-2"
+                                        ):
+                                            for series_text in group_items:
+                                                ui.label(series_text).classes(
+                                                    "text-sm text-slate-600 leading-relaxed"
+                                                )
+                                else:
+                                    ui.label(entry_label).classes(
+                                        "text-sm text-slate-600 leading-relaxed pl-3 border-l-2 border-slate-300"
+                                    )
 
             with ui.card().classes("w-full p-6"):
                 ui.label("Icons & Visual Assets").classes("text-xl font-bold text-slate-800 mb-2")
