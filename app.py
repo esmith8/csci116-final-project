@@ -74,6 +74,20 @@ FRED_GROUP_HEADERS: list[str] = sorted(
     key=str.lower,
 )
 
+AI_USAGE_TEXT: str = (
+    "Gemini Hydrogen 4.0 was used for the purpose of debugging and writing scripts. "
+    "Each code file contains comments noting where Gemini Hydrogen 4.0 was used and "
+    "if it was used to generate the script in it's entirety. I utilized a significant "
+    "amount of iteration with Gemini Hydrogen 4.0 to create the db.py and app.py files, "
+    "where I did very little coding by hand (primarily for time reasons and because I "
+    "haven't used NiceGUI before). Looking back, I'm really surprised that prompt "
+    "engineering in general has become so effective that I can use a widely available "
+    "AI/LLM Model to develop a very usable dashboard in a matter of days. All of the "
+    "inputs and outputs have been tested and reviewed by hand, especially the income "
+    "estimate calculations and metric derivations, as I will never trust the output of "
+    "AI at face value."
+)
+
 
 @dataclass
 class AppState:
@@ -2337,6 +2351,82 @@ def build_variable_usage_figure(
     )
     return fig, chart_height, multi_category_matches
 
+def render_purpose_content() -> None:
+    """Render the shared Purpose section content for both Welcome and Methodology/Insights."""
+    top_bullets: list[tuple[str, list[str]]] = [
+        (
+            "Instead of covering a single home price, forecasts now cover four core housing segments: "
+            "condo/co-op home prices, single-family home prices, single-family monthly rent, "
+            "and multi-family monthly rent.",
+            [
+                "This broadens the tool's usefulness across all life stages, accommodating different priorities and household "
+                "structures ranging from single individuals (such as myself) to roommates to "
+                "married families with dependents.",
+                "Based on forecasts across the four major home/rental options and user-specified monthly budget parameters, the "
+                "minimum pre-tax income needed to sustain a desired lifestyle after relocating can be estimated, giving job "
+                "seekers and prospective movers a concrete income benchmark for salary negotiations "
+                "and targeted job searches.",
+            ],
+        ),
+        (
+            "Enables users to conduct their own cost-benefit analysis by comparing a side-by-side "
+            "snapshot of forecasted housing or rental costs alongside key quality-of-life metrics "
+            "across four different cities.",
+            [],
+        ),
+        (
+            "Allows users to compare historical and forecasted housing prices across metropolitan "
+            "areas alongside important quality-of-life metrics—including the Implicit Regional Price "
+            "Deflator (IRPD), a Bureau of Economic Analysis index derived from Regional Price Parities "
+            "and U.S. Personal Consumption Expenditures to compare regional price levels over time.",
+            [],
+        ),
+        (
+            "Helps users identify which predictor variables contributed most to the best-performing "
+            "forecasting model for applicable cities.",
+            [],
+        ),
+    ]
+
+    with ui.column().classes("w-full gap-3 text-sm text-slate-600 leading-relaxed"):
+        ui.label(
+            "As a young professional currently renting and working in the Washington, D.C. "
+            "metropolitan area, I know for certain that D.C. will not be my 'forever home.' "
+            "Although I am privileged to have an excellent work environment and access to "
+            "countless remarkable places—such as Shenandoah National Park, the "
+            "National Mall, and Old Town Alexandria—I have an innate desire for new, interesting experiences that shall be "
+            "realized within the next decade."
+        )
+        ui.label(
+            "I was born and raised in Virginia, attended the University of Virginia, and currently "
+            "live and work on the Virginia side of the Washington, D.C. area. Virginia truly is a "
+            "great state with excellent economic opportunities and an ideal location, and I have "
+            "loved calling it home (and still do!). Even so, after so many incredible experiences over the past "
+            "decade—from road trips and vacations to one-off trips to Boston, Miami, Salt Lake City, "
+            "Los Angeles, Rapid City, and many other cities—I know I need something new and that a "
+            "change of pace is the right call for the long term. To that end, my initial purpose for "
+            "this project was to forecast housing prices across metropolitan areas nationwide as a "
+            "way to learn more about different U.S. cities, evaluating at least one city from every state."
+        )
+        ui.label(
+            "While my initial purpose was certainly accomplished, I discovered several additional "
+            "uses and features for this project during development, which include:"
+        )
+
+        with ui.column().classes("w-full gap-2 pl-2"):
+            for bullet_text, sub_bullets in top_bullets:
+                with ui.column().classes("w-full gap-1.5"):
+                    with ui.row().classes("w-full items-start gap-2 no-wrap"):
+                        ui.label("•").classes("font-bold text-slate-700 select-none")
+                        ui.label(bullet_text).classes("flex-1")
+
+                    if sub_bullets:
+                        with ui.column().classes("w-full gap-1 pl-6"):
+                            for sub_text in sub_bullets:
+                                with ui.row().classes("w-full items-start gap-2 no-wrap"):
+                                    ui.label("◦").classes("font-semibold text-slate-500 select-none")
+                                    ui.label(sub_text).classes("flex-1")
+
 
 def render_welcome_tab(
     tabs_control: ui.tabs,
@@ -2453,9 +2543,9 @@ def render_welcome_tab(
             [],
         ),
         (
-            "Written Report",
+            "Methodology/Insights",
             [
-                "This section contains the final written report for this project, which contains a rehashing of the earlier motivation/purpose, data collected, models used, and key/interesting takeaways."
+                "This section contains the methodology and for this project, which contains a rehashing of the earlier motivation/purpose, data collected, models used, and key/interesting takeaways."
             ],
             [],
         ),
@@ -2480,80 +2570,7 @@ def render_welcome_tab(
         with ui.card().classes("w-full p-6"):
             ui.label("Purpose").classes("text-xl font-bold text-slate-800 mb-2")
             ui.separator().classes("mb-3")
-
-            top_bullets: list[tuple[str, list[str]]] = [
-                (
-                    "Instead of covering a single home price, forecasts now cover four core housing segments: "
-                    "condo/co-op home prices, single-family home prices, single-family monthly rent, "
-                    "and multi-family monthly rent.",
-                    [
-                        "This broadens the tool's usefulness across all life stages, accommodating different priorities and household "
-                        "structures ranging from single individuals (such as myself) to roommates to "
-                        "married families with dependents.",
-                        "Based on forecasts across the four major home/rental options and user-specified monthly budget parameters, the "
-                        "minimum pre-tax income needed to sustain a desired lifestyle after relocating can be estimated, giving job "
-                        "seekers and prospective movers a concrete income benchmark for salary negotiations "
-                        "and targeted job searches.",
-                    ],
-                ),
-                (
-                    "Enables users to conduct their own cost-benefit analysis by comparing a side-by-side "
-                    "snapshot of forecasted housing or rental costs alongside key quality-of-life metrics "
-                    "across four different cities.",
-                    [],
-                ),
-                (
-                    "Allows users to compare historical and forecasted housing prices across metropolitan "
-                    "areas alongside important quality-of-life metrics—including the Implicit Regional Price "
-                    "Deflator (IRPD), a Bureau of Economic Analysis index derived from Regional Price Parities "
-                    "and U.S. Personal Consumption Expenditures to compare regional price levels over time.",
-                    [],
-                ),
-                (
-                    "Helps users identify which predictor variables contributed most to the best-performing "
-                    "forecasting model for applicable cities.",
-                    [],
-                ),
-            ]
-
-            with ui.column().classes("w-full gap-3 text-sm text-slate-600 leading-relaxed"):
-                ui.label(
-                    "As a young professional currently renting and working in the Washington, D.C. "
-                    "metropolitan area, I know for certain that D.C. will not be my 'forever home.' "
-                    "Although I am privileged to have an excellent work environment and access to "
-                    "numerous remarkable places and activities—such as Shenandoah National Park, the "
-                    "National Mall, and Old Town Alexandria—I have an innate desire for new, interesting experiences that shall be "
-                    "realized within the next decade."
-                )
-                ui.label(
-                    "I was born and raised in Virginia, attended the University of Virginia, and currently "
-                    "live and work on the Virginia side of the Washington, D.C. area. Virginia truly is a "
-                    "great state with excellent economic opportunities and an ideal location, and I have "
-                    "loved calling it home. Even so, after so many incredible experiences over the past "
-                    "decade—from road trips and vacations to one-off trips to Boston, Miami, Salt Lake City, "
-                    "Los Angeles, Rapid City, and many other cities—I know I need something new and that a "
-                    "change of pace is the right call for the long term. To that end, my initial purpose for "
-                    "this project was to forecast housing prices across metropolitan areas nationwide as a "
-                    "way to learn more about different U.S. cities, evaluating at least one city from every state."
-                )
-                ui.label(
-                    "While my initial purpose was certainly accomplished, I discovered several additional "
-                    "uses and features for this project during development, which include:"
-                )
-
-                with ui.column().classes("w-full gap-2 pl-2"):
-                    for bullet_text, sub_bullets in top_bullets:
-                        with ui.column().classes("w-full gap-1.5"):
-                            with ui.row().classes("w-full items-start gap-2 no-wrap"):
-                                ui.label("•").classes("font-bold text-slate-700 select-none")
-                                ui.label(bullet_text).classes("flex-1")
-
-                            if sub_bullets:
-                                with ui.column().classes("w-full gap-1 pl-6"):
-                                    for sub_text in sub_bullets:
-                                        with ui.row().classes("w-full items-start gap-2 no-wrap"):
-                                            ui.label("◦").classes("font-semibold text-slate-500 select-none")
-                                            ui.label(sub_text).classes("flex-1")
+            render_purpose_content()
 
         with ui.card().classes("w-full p-6"):
             ui.label("User Guide + Navigation").classes("text-xl font-bold text-slate-800 mb-2")
@@ -3505,7 +3522,7 @@ with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2 no-wrap
         compare_tab = ui.tab("Compare Metros")
         affordability_tab = ui.tab("Lifestyle Affordability")
         predictor_tab = ui.tab("Model Analysis")
-        report_tab = ui.tab("Written Report")
+        report_tab = ui.tab("Methodology/Insights")
         citations_tab = ui.tab("Citations")
 
 NAVIGABLE_TABS: dict[str, ui.tab] = {
@@ -3513,7 +3530,7 @@ NAVIGABLE_TABS: dict[str, ui.tab] = {
     "Compare Metros": compare_tab,
     "Lifestyle Affordability": affordability_tab,
     "Model Analysis": predictor_tab,
-    "Written Report": report_tab,
+    "Methodology/Insights": report_tab,
     "Citations": citations_tab,
 }
 
@@ -3540,14 +3557,80 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
         render_predictor_usage_body()
 
     with ui.tab_panel(report_tab):
-        with ui.card().classes("w-full p-6"):
-            ui.label("Written Report").classes("text-lg font-semibold")
-            ui.label("Placeholder for dynamic city forecast summaries and methodology write-up.").classes(
-                "text-slate-500"
-            )
+        with ui.column().classes("w-full gap-4"):
+            with ui.card().classes("w-full p-2"):
+                with ui.expansion(
+                    "Purpose",
+                    value=False,
+                ).props(
+                    'header-class="text-xl font-bold text-slate-800 px-4 py-3"'
+                ).classes("w-full"):
+                    with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                        ui.separator().classes("mb-3")
+                        render_purpose_content()
+
+            with ui.card().classes("w-full p-6"):
+                ui.label("Methodology").classes("text-xl font-bold text-slate-800 mb-2")
+                ui.separator().classes("mb-3")
+
+                with ui.column().classes("w-full gap-3 text-sm text-slate-600 leading-relaxed"):
+                    ui.label(
+                        "Data was collected from various sources, with the following general cleaning steps being applied:"
+                    )
+                    with ui.column().classes("w-full gap-2.5 pl-4"):
+                        ui.label(
+                            "1. Annual data was converted to quarterly using linear interpolation, "
+                            "except for state taxes which remained the same throughout each year."
+                        )
+                        ui.label(
+                            "2. Daily, weekly, biweekly, and monthly data were converted to quarterly by "
+                            "calculating the average value based on the data points associated within each "
+                            "quarter. However, the sum was calculated instead for total values (such as total crime)."
+                        )
+                        with ui.element("div").classes("w-full text-sm text-slate-600 leading-relaxed"):
+                            ui.label(
+                                "3. If a series had a frequency of quarterly or higher and was not originally "
+                                'seasonally adjusted, then seasonal adjustment was attempted "by using the '
+                                "'statsmodels' library from Python with default parameter settings. The package "
+                                'uses the U.S. Bureau of the Census X-13ARIMA-SEATS Seasonal Adjustment Program"'
+                            ).classes("inline mr-1")
+                            ui.label("(").classes("inline")
+                            ui.link(
+                                "Federal Reserve Bank of St. Louis, FRED, Series SEAT653BPPRIVSA",
+                                "https://fred.stlouisfed.org/series/SEAT653BPPRIVSA",
+                                new_tab=True,
+                            ).classes("inline text-blue-700 hover:text-blue-900 underline")
+                            ui.label(").").classes("inline")
+
+            with ui.card().classes("w-full p-6"):
+                ui.label("Insights").classes("text-xl font-bold text-slate-800 mb-2")
+                ui.separator().classes("mb-3")
+                ui.label("Placeholder for dynamic city forecast summaries and methodology write-up.").classes(
+                    "text-sm text-slate-600 leading-relaxed"
+                )
+
+            with ui.card().classes("w-full p-2"):
+                with ui.expansion(
+                    "AI Usage",
+                    value=True,
+                ).props(
+                    'header-class="text-xl font-bold text-slate-800 px-4 py-3"'
+                ).classes("w-full"):
+                    with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                        ui.separator().classes("mb-3")
+                        ui.label(AI_USAGE_TEXT).classes(
+                            "text-sm text-slate-600 leading-relaxed"
+                        )
 
     with ui.tab_panel(citations_tab):
         with ui.column().classes("w-full gap-4"):
+            with ui.card().classes("w-full p-6"):
+                ui.label("AI Usage").classes("text-xl font-bold text-slate-800 mb-2")
+                ui.separator().classes("mb-3")
+                ui.label(AI_USAGE_TEXT).classes(
+                    "text-sm text-slate-600 leading-relaxed"
+                )
+
             with ui.card().classes("w-full p-6"):
                 ui.label("Citations").classes("text-xl font-bold text-slate-800 mb-2")
                 ui.separator().classes("mb-3")
@@ -3591,7 +3674,7 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
                     ),
                     (
                         "Census Bureau",
-                        "Building Permits Survey (BPS) - Housing Permits Authorized, American Community Survey - Table S1901 Income in the Past 12 Months (2025)",
+                        "Building Permits Survey - Housing Permits Authorized, American Community Survey - Table S1901 Income in the Past 12 Months (2025)",
                         [
                             "https://www.census.gov/construction/bps/index.html",
                             "https://data.census.gov/table/ACSST1Y2025.S1901?t=Income+(Households,+Families,+Individuals)&g=010XX00US$0400000&tp=true",
@@ -3686,42 +3769,44 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
                 FRED_GROUP_HEADERS,
             )
 
-            with ui.card().classes("w-full p-2"):
-                with ui.expansion(
-                    "Data Sources - Federal Reserve Bank of St. Louis FRED Series Codes",
-                    caption=f"{len(fred_series)} series",
-                    value=False,
-                ).props(
-                    'header-class="text-xl font-bold text-slate-800 px-4 py-3"'
-                ).classes("w-full"):
-                    with ui.column().classes("w-full gap-2 px-4 pb-4 pt-1"):
-                        if not fred_series_entries:
-                            ui.label(
-                                "No FRED series codes found in fred_info."
-                            ).classes("text-sm text-slate-500 italic")
-                        else:
-                            for entry_label, group_items in fred_series_entries:
-                                if group_items is not None:
-                                    with ui.expansion(
-                                        entry_label,
-                                        caption=f"{len(group_items)} series",
-                                        value=False,
-                                    ).props(
-                                        'dense header-class="text-base font-semibold text-slate-800"'
-                                    ).classes(
-                                        "w-full border-l-2 border-blue-600 bg-slate-50 rounded-r"
+            with ui.card().classes("w-full p-6"):
+                with ui.row().classes("w-full justify-between items-baseline flex-wrap gap-2 mb-2"):
+                    ui.label(
+                        "Data Sources - Federal Reserve Bank of St. Louis FRED Series Codes"
+                    ).classes("text-xl font-bold text-slate-800")
+                    ui.label(f"{len(fred_series)} series").classes(
+                        "text-xs font-medium text-slate-500"
+                    )
+                ui.separator().classes("mb-3")
+
+                with ui.column().classes("w-full gap-2"):
+                    if not fred_series_entries:
+                        ui.label(
+                            "No FRED series codes found in fred_info."
+                        ).classes("text-sm text-slate-500 italic")
+                    else:
+                        for entry_label, group_items in fred_series_entries:
+                            if group_items is not None:
+                                with ui.expansion(
+                                    entry_label,
+                                    caption=f"{len(group_items)} series",
+                                    value=False,
+                                ).props(
+                                    'dense header-class="text-base font-semibold text-slate-800"'
+                                ).classes(
+                                    "w-full border-l-2 border-blue-600 bg-slate-50 rounded-r"
+                                ):
+                                    with ui.column().classes(
+                                        "w-full gap-1 pl-4 pr-3 py-2"
                                     ):
-                                        with ui.column().classes(
-                                            "w-full gap-1 pl-4 pr-3 py-2"
-                                        ):
-                                            for series_text in group_items:
-                                                ui.label(series_text).classes(
-                                                    "text-sm text-slate-600 leading-relaxed"
-                                                )
-                                else:
-                                    ui.label(entry_label).classes(
-                                        "text-sm text-slate-600 leading-relaxed pl-3 border-l-2 border-slate-300"
-                                    )
+                                        for series_text in group_items:
+                                            ui.label(series_text).classes(
+                                                "text-sm text-slate-600 leading-relaxed"
+                                            )
+                            else:
+                                ui.label(entry_label).classes(
+                                    "text-sm text-slate-600 leading-relaxed pl-3 border-l-2 border-slate-300"
+                                )
 
             with ui.card().classes("w-full p-6"):
                 ui.label("Icons & Visual Assets").classes("text-xl font-bold text-slate-800 mb-2")
