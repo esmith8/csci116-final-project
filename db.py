@@ -1120,7 +1120,7 @@ class HousingRepository:
         with sqlite3.connect(self.housing_db) as housing_conn:
             metros_df = pd.read_sql_query(
                 """
-                SELECT city, state, state_full, region_id, population_fred, area_fips_code
+                SELECT city, state, state_full, region_id, population_fred, area_fips_code, qcew_msa_code
                 FROM metro_mappings
                 ORDER BY city ASC, state ASC
                 """,
@@ -1144,6 +1144,19 @@ class HousingRepository:
                        value
                 FROM irpd
                 WHERE value IS NOT NULL
+                """,
+                housing_conn,
+            )
+            bps_df = pd.read_sql_query(
+                """
+                SELECT TRIM(CAST(MSA_CODE AS TEXT)) AS msa_code,
+                       date,
+                       UNITS_1_UNIT,
+                       UNITS_5_UNITS
+                FROM bps_housing_permits
+                WHERE MSA_CODE IS NOT NULL
+                  AND TRIM(CAST(MSA_CODE AS TEXT)) != ''
+                  AND (UNITS_1_UNIT IS NOT NULL OR UNITS_5_UNITS IS NOT NULL)
                 """,
                 housing_conn,
             )
@@ -1249,6 +1262,31 @@ class HousingRepository:
 
         us_irpd_series: list[tuple[int, float]] = irpd_series_by_msa.get("00000", [])
 
+        # BPS New Privately Owned Housing Units Authorized (Quarterly, linked via MSA_CODE = qcew_msa_code)
+        bps_1_unit_series_by_msa: dict[str, list[tuple[str, float]]] = {}
+        bps_5_units_series_by_msa: dict[str, list[tuple[str, float]]] = {}
+        if not bps_df.empty:
+            bps_df["msa_clean"] = bps_df["msa_code"].astype(str).str.strip().str.upper()
+            bps_df["dt"] = pd.to_datetime(bps_df["date"], errors="coerce")
+            bps_df = bps_df.dropna(subset=["dt"]).sort_values("dt")
+            bps_df["quarter"] = bps_df["dt"].apply(lambda ts: f"{ts.year} Q{ts.quarter}")
+            bps_df = bps_df.drop_duplicates(subset=["msa_clean", "quarter"], keep="last")
+
+            for msa_code, grp in bps_df.groupby("msa_clean"):
+                msa_key = str(msa_code)
+                u1_valid = grp.dropna(subset=["UNITS_1_UNIT"])
+                if not u1_valid.empty:
+                    bps_1_unit_series_by_msa[msa_key] = [
+                        (str(q), float(val))
+                        for q, val in zip(u1_valid["quarter"], u1_valid["UNITS_1_UNIT"])
+                    ]
+                u5_valid = grp.dropna(subset=["UNITS_5_UNITS"])
+                if not u5_valid.empty:
+                    bps_5_units_series_by_msa[msa_key] = [
+                        (str(q), float(val))
+                        for q, val in zip(u5_valid["quarter"], u5_valid["UNITS_5_UNITS"])
+                    ]
+
         crime_annual_by_city: dict[tuple[str, str], list[tuple[int, float]]] = {}
         if not ko_df.empty:
             ko_df["dt"] = pd.to_datetime(ko_df["date"])
@@ -1288,6 +1326,11 @@ class HousingRepository:
                 area_fips = (
                     str(m_row["area_fips_code"]).strip().zfill(5)
                     if pd.notna(m_row["area_fips_code"]) and str(m_row["area_fips_code"]).strip()
+                    else ""
+                )
+                qcew_msa = (
+                    str(m_row["qcew_msa_code"]).strip().upper()
+                    if pd.notna(m_row["qcew_msa_code"]) and str(m_row["qcew_msa_code"]).strip()
                     else ""
                 )
 
@@ -1395,6 +1438,8 @@ class HousingRepository:
                     "earliest_pop_year": earliest_pop_year,
                     "latest_pop_year": latest_pop_year,
                     "irpd_series": irpd_series,
+                    "bps_1_unit_series": list(bps_1_unit_series_by_msa.get(qcew_msa, [])),
+                    "bps_5_units_series": list(bps_5_units_series_by_msa.get(qcew_msa, [])),
                     "crime_latest": latest_crime,
                     "crime_series": crime_rate_series,
                     "crime_fallback_years": crime_fallback_years,

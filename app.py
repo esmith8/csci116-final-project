@@ -71,7 +71,7 @@ class AppState:
     selected_forecast_quarter: str = ""
     compare_view_mode: str = "quality_of_life"
     compare_radial_direction: str = "outer_best"  # "outer_best" or "center_best"
-    compare_scale_mode: str = "absolute"          # "absolute" or "percentile"
+    compare_scale_mode: str = "percentile"          # "absolute" or "percentile"
     compare_history_metric: str = "price"
     compare_history_expanded: bool = False
     predictor_usage_mode: str = "consolidated"
@@ -532,6 +532,26 @@ def build_compare_history_figure(
             "ticksuffix": "%",
             "tickformat": ".1f",
             "val_fmt": lambda v: f"{v:.2f}%",
+        },
+        "bps_units_1_unit": {
+            "series_key": "bps_1_unit_series",
+            "title": "BPS New Privately Owned Housing Units Authorized: 1 Unit (Quarterly) — Selected Metros",
+            "x_title": "Quarter",
+            "y_title": "Authorized Housing Units (1 Unit)",
+            "tickprefix": "",
+            "ticksuffix": "",
+            "tickformat": ",.0f",
+            "val_fmt": lambda v: f"{v:,.0f} units",
+        },
+        "bps_units_5_units": {
+            "series_key": "bps_5_units_series",
+            "title": "BPS New Privately Owned Housing Units Authorized: 5 Units (Quarterly) — Selected Metros",
+            "x_title": "Quarter",
+            "y_title": "Authorized Housing Units (5 Units)",
+            "tickprefix": "",
+            "ticksuffix": "",
+            "tickformat": ",.0f",
+            "val_fmt": lambda v: f"{v:,.0f} units",
         },
     }
 
@@ -2339,9 +2359,6 @@ def render_welcome_tab(
                             "the all-metro minimum–maximum range (where lower values are better) across "
                             "Forecasted Home/Rental Price, Total Crime per 100,000, Regional Price Parities "
                             "(All Items), Annual Delay Hours per Auto Commuter, and Unemployment Rate Average. "
-                            "It is important to note that a smaller footprint/value on the chart indicates the "
-                            "chosen city is comparatively better for a given metric relative to the overall minimum "
-                            "and maximum range of that metric."
                         ),
                     ],
                 ),
@@ -2364,7 +2381,8 @@ def render_welcome_tab(
         (
             "Lifestyle Affordability",
             [
-                "Template: Describe how monthly housing payments, minimum after-tax income, and estimated minimum pre-tax income are computed from the sidebar budget inputs."
+                """This section displays the estimated minimum pre-tax income needed to sustain the desired lifestyle based on the Fixed Costs, Roth Retirement / Savings Contributions, and Everything Else values entered in the sidebar.
+                """
             ],
             [],
         ),
@@ -2561,6 +2579,23 @@ def render_welcome_tab(
                 ).classes("text-sm text-blue-700 hover:text-blue-900 underline break-all")
 
 
+forecast_plot: ui.plotly | None = None
+
+
+def update_forecast_plot_only() -> None:
+    """Update only the existing Plotly figure without recreating the DOM or tables."""
+    global forecast_plot
+    if forecast_plot is None:
+        return
+    clamp_historical_quarters()
+    new_fig = build_predictions_figure(
+        state.region_id,
+        state.dependent_variable,
+        state.historical_quarters,
+    )
+    forecast_plot.update_figure(new_fig)
+
+
 @ui.refreshable
 def render_visualization_controls() -> None:
     """Renders the non-NA-bounded historical window slider (dependent variable is in the sidebar)."""
@@ -2576,21 +2611,36 @@ def render_visualization_controls() -> None:
                     format_history_readout(state.historical_quarters, max_quarters)
                 ).classes("text-xs font-medium text-blue-700")
 
-            def on_history_change(e) -> None:
+            def on_history_preview(e) -> None:
+                # Lightweight readout update while dragging (no DB or Plotly work)
                 if e.value is not None:
                     state.historical_quarters = int(e.value)
                     history_readout.set_text(
                         format_history_readout(state.historical_quarters, max_quarters)
                     )
-                    render_visualization_body.refresh()
 
-            slider = ui.slider(
-                min=0,
-                max=max_quarters,
-                step=1,
-                value=state.historical_quarters,
-                on_change=on_history_change,
-            ).props("label-always switch-label-side").classes("w-full mt-1 mb-4")
+            def on_history_commit(e) -> None:
+                # Re-query and redraw only once the user releases the slider
+                new_val = e.args if isinstance(e.args, (int, float)) else slider.value
+                if new_val is not None:
+                    state.historical_quarters = int(new_val)
+                    history_readout.set_text(
+                        format_history_readout(state.historical_quarters, max_quarters)
+                    )
+                    update_forecast_plot_only()
+
+            slider = (
+                ui.slider(
+                    min=0,
+                    max=max_quarters,
+                    step=1,
+                    value=state.historical_quarters,
+                    on_change=on_history_preview,
+                )
+                .on("update:model-value", on_history_commit, throttle=0.25, leading_events=False)
+                .props("label-always switch-label-side")
+                .classes("w-full mt-1 mb-4")
+            )
 
             if max_quarters == 0:
                 slider.disable()
@@ -2598,41 +2648,20 @@ def render_visualization_controls() -> None:
 
 @ui.refreshable
 def render_visualization_body() -> None:
-    """Re-renders the metadata summary, forecast plot, performance metrics, and predictor table."""
+    """Re-renders the forecast plot, performance metrics, and predictor table."""
+    global forecast_plot
     clamp_historical_quarters()
-    meta = METRO_LOOKUP.get(state.region_id, {})
-    city_label = CITY_OPTIONS.get(state.region_id, str(state.region_id))
     var_label = VARIABLE_OPTIONS.get(state.dependent_variable, state.dependent_variable)
-    city_table = repo.resolve_city_table_name(state.region_id) or repo.build_city_table_name(
-        meta.get("city", ""),
-        meta.get("state", ""),
-        state.region_id,
-    )
     best_model = repo.get_best_model(state.region_id, state.dependent_variable)
 
     with ui.column().classes("w-full gap-4"):
-        # Active context summary strip
-        # with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none px-4 py-3"):
-        #     with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
-        #         ui.label(
-        #             f"Active Metro: {city_label} (region_id: {state.region_id})  |  "
-        #             f"city_data table: {city_table}"
-        #         ).classes("text-sm font-semibold text-slate-700")
-        #         ui.label(
-        #             f"Best Model ({var_label}): {best_model or 'N/A (Insufficient Data)'}  |  "
-        #             f"Budget Params — Retirement: {state.retirement_contribution_pct:.1f}%, "
-        #             f"Debt: ${state.debt_repayment_amt:,.0f}/mo, "
-        #             f"Other: {state.everything_else_pct:.1f}%"
-        #         ).classes("text-xs text-slate-500")
-
-        # Forecast plot
         with ui.card().classes("w-full p-4"):
             fig = build_predictions_figure(
                 state.region_id,
                 state.dependent_variable,
                 state.historical_quarters,
             )
-            ui.plotly(fig).classes("w-full h-[460px]")
+            forecast_plot = ui.plotly(fig).classes("w-full h-[460px]")
 
         # Performance metrics table below the plot
         with ui.card().classes("w-full p-4"):
@@ -2981,6 +3010,8 @@ def render_compare_metros() -> None:
                 "rpp": "Regional Price Parities: All Items (Annual)",
                 "delay": "Annual Delay Hours / Auto Commuter (Annual)",
                 "unemployment": "Unemployment Rate Average (Quarterly)",
+                "bps_units_1_unit": "BPS Housing Units Authorized: 1 Unit (Quarterly)",
+                "bps_units_5_units": "BPS Housing Units Authorized: 5 Units (Quarterly)",
             }
             if state.compare_history_metric not in history_metric_options:
                 state.compare_history_metric = "price"
@@ -3001,7 +3032,7 @@ def render_compare_metros() -> None:
                         value=state.compare_history_metric,
                         label="Comparison Metric",
                         on_change=on_history_metric_change,
-                    ).classes("w-80 bg-white")
+                    ).classes("w-96 bg-white")
 
                 @ui.refreshable
                 def render_compare_history_plot() -> None:
@@ -3156,6 +3187,26 @@ def render_compare_metros() -> None:
                         "unemp_series", "Quarter", lambda v: f"{v:.2f}%"
                     )
                     ui.table(columns=u_cols, rows=u_rows, row_key="period").props(
+                        "flat bordered dense hide-bottom"
+                    ).classes("w-full")
+
+                    ui.label(
+                        "BPS New Privately Owned Housing Units Authorized: 1 Unit (Quarterly)"
+                    ).classes("text-sm font-semibold text-slate-800")
+                    b1_cols, b1_rows = _build_series_table(
+                        "bps_1_unit_series", "Quarter", lambda v: f"{v:,.0f}"
+                    )
+                    ui.table(columns=b1_cols, rows=b1_rows, row_key="period").props(
+                        "flat bordered dense hide-bottom"
+                    ).classes("w-full")
+
+                    ui.label(
+                        "BPS New Privately Owned Housing Units Authorized: 5 Units (Quarterly)"
+                    ).classes("text-sm font-semibold text-slate-800")
+                    b5_cols, b5_rows = _build_series_table(
+                        "bps_5_units_series", "Quarter", lambda v: f"{v:,.0f}"
+                    )
+                    ui.table(columns=b5_cols, rows=b5_rows, row_key="period").props(
                         "flat bordered dense hide-bottom"
                     ).classes("w-full")
 
