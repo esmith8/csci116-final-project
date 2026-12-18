@@ -1,3 +1,7 @@
+#############################################################
+# This script was prompt engineered using Gemini Hydrogen 4.0
+#############################################################
+
 import re
 import sqlite3
 import tomllib

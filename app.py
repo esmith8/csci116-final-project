@@ -1,3 +1,8 @@
+#############################################################
+# This script was prompt engineered using Gemini Hydrogen 4.0
+# All writing here is my own, although some of it was refined
+# using Gemini Hydrogen 4.0 
+#############################################################
 from dataclasses import dataclass, field
 from pathlib import Path
 import textwrap
