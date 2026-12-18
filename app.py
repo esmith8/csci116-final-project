@@ -62,7 +62,7 @@ FILING_STATUS_OPTIONS: dict[str, str] = {
     "married_joint": "Married Filing Jointly",
 }
 
-DEFAULT_COMPARE_REGION_IDS: list[int] = [394404, 394514, 753899]
+DEFAULT_COMPARE_REGION_IDS: list[int] = [394404, 394711, 753899]
 DEFAULT_HISTORICAL_QUARTERS = 8  # 2 years (8 quarters) before the forecast
 
 FRED_GROUP_HEADERS: list[str] = sorted(
@@ -118,7 +118,7 @@ class AppState:
     )
     historical_quarters: int = DEFAULT_HISTORICAL_QUARTERS
     retirement_contribution_pct: float = 15.0
-    debt_repayment_amt: float = 1200.0
+    debt_repayment_amt: float = 2000.0
     everything_else_pct: float = 25.0
     filing_status: str = "single"
     condo_hoa_fee_amt: float = 500.0
@@ -3940,8 +3940,8 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
                             )
 
                             ui.label(
-                                """Based on a combination of what I've seen on the quality of life and lifestyle affordability, Cincinnati, OH seems to offer the best overall balance for me in terms of affordability, safety, cost of living, traffic congestion, and employment opportunities.
-                                Unfortunately, the one thing that it doesn't have going for it is proximity to interesting bits of nature. I'm a very big fan of the western deserts, Rocky Mountains, and national parks galore. I very much value driving access
+                                """Based on a combination of what I've seen on the quality of life and lifestyle affordability, both Jackson, MS and Cincinnati, OH seem to offer the best overall balance for me in terms of affordability, safety, cost of living, traffic congestion, and employment opportunities.
+                                Unfortunately, the one thing that both cities have in common is a lack of proximity to interesting bits of nature, or in other words their surrounding geography isn't terribly interesting. I'm a very big fan of the western deserts, Rocky Mountains, and national parks galore. I very much value driving access
                                 to interesting outdoor activities, and the west coast offers exactly what I need (and one of the few metrics I do not have a quantifiable measure for). Unfortunately, cities like Denver, San Francisco, and Los Angeles don't perform well on a
                                 majority of the quality of life and affordability metrics (although I gotta shout out San Francisco for the very low total crime rate). Out of the cities on the western side of the United States, it seems like Salt Lake City is the best of the worst
                                 given its low unemployment rate and traffic congestion. While geographically not in as great of a spot since it is really only close to one national park, Tucson may be the best compromise available for quality of life and interesting outdoor activities.
