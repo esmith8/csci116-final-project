@@ -2550,7 +2550,7 @@ def render_welcome_tab(
                 (
                     "The best model for a given home/rental price and city was determined using the following "
                     "process: if a model has the best performance for at least 3 metrics, then it is considered "
-                    "the best by default. Otherwise, if there is a tie the model with the lowest sMAPE value "
+                    "the best by default. Otherwise, the model with the lowest sMAPE value "
                     "is chosen as the best. This is because sMAPE is harsher toward under-forecasts, which "
                     "would otherwise lead to lower income estimates when analyzing affordability (overestimating "
                     "is preferred to underestimating)."
@@ -2567,7 +2567,7 @@ def render_welcome_tab(
                 (
                     "If the best model was trained on principal components (such as the Dynamic Factor Model "
                     "and Neural Network Autoregressive Model), the three variables with the largest "
-                    "contribution (loading) for each of the included principal components are shown with their "
+                    "contribution (absolute loading) for each of the included principal components are shown with their "
                     "loading values, number of quarters shifted back by, and any transformations applied."
                 ),
             ],
@@ -3877,7 +3877,7 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
                                 a meta-analysis of the best models/most useful predictors and my overall thoughts about the functionality/usefulness of this dashboard."""
                             )
 
-                            ui.label("Model Performance & Winning Predictors").classes(
+                            ui.label("Model Performance & Most Frequent Predictors").classes(
                                 "text-base font-semibold text-slate-800 mt-2"
                             )
                             ui.label(
