@@ -85,7 +85,11 @@ AI_USAGE_TEXT: str = (
     "AI/LLM Model to develop a very usable dashboard in a matter of days. All of the "
     "inputs and outputs have been tested and reviewed by hand, especially the income "
     "estimate calculations and metric derivations, as I will never trust the output of "
-    "AI at face value."
+    "AI at face value. Gemini Hydrogen 4.0 was also used to review my writing and provide some wording changes "
+    "to improve the clarity and conciseness of what I was attempting to convey. I also found out about the Neural "
+    "Network Autoregressive model by using Gemini Hydrogen 4.0 to search for suitable neural network models for "
+    "forecasting purposes. I'm very happy with that particular model as it was already included in the forecast R library which I was "
+    "already using and familiar with."
 )
 
 
@@ -114,6 +118,7 @@ class AppState:
     filing_status: str = "single"
     condo_hoa_fee_amt: float = 500.0
     single_family_hoa_fee_amt: float = 0.0
+    pending_scroll_target: str | None = None
 
 
 class ExpansionGroupController:
@@ -1883,7 +1888,11 @@ def render_affordability_analysis() -> None:
                             ).props("flat bordered hide-bottom").classes("w-full")
 
         # Bottom Methodology Write-Up
-        with ui.card().classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4"):
+        with (
+            ui.card()
+            .props('data-section="affordability-methodology"')
+            .classes("w-full bg-slate-50 border border-slate-200 shadow-none p-4")
+        ):
             ui.label("Methodology: Monthly Home Payment & Minimum Income Estimation").classes(
                 "text-sm font-bold text-slate-800 mb-2"
             )
@@ -2527,14 +2536,14 @@ def render_welcome_tab(
                     "This section displays the forecasts from all models for the current Primary Metro area "
                     "selected in the sidebar. The forecasts from the model with the best train/test performance "
                     "is highlighted and starred alongside the forecasts from all the other models. Each model "
-                    "was initially trained on data leading up to 2025 Q3 and evaluated on the relevant test set "
+                    "was initially trained on dependent variable data leading up to 2025 Q3 and evaluated on the relevant test set "
                     "using home price/rental values from 2025 Q4 to 2026 Q3."
                 ),
                 (
                     "The five performance metrics used to evaluate each model are:\n"
                     "1. Root Mean Square Error (RMSE)\n"
                     "2. Mean Absolute Error (MAE)\n"
-                    "3. Mean Logarithmic Square Error (MSLE)\n"
+                    "3. Mean Squared Logarithmic Error (MSLE)\n"
                     "4. Symmetric Mean Absolute Percentage Error (sMAPE)\n"
                     "5. Mean Absolute Scaled Error (MASE)"
                 ),
@@ -3606,6 +3615,40 @@ def scroll_page_to_top() -> None:
         "});"
     )
 
+def handle_tab_change() -> None:
+    """Scroll to top on tab switch, unless navigating to a specific section."""
+    target_section = state.pending_scroll_target
+    if target_section:
+        state.pending_scroll_target = None
+        ui.run_javascript(
+            f"""
+            (() => {{
+                const scrollToTarget = (attemptsLeft) => {{
+                    const el = document.querySelector('[data-section="{target_section}"]');
+                    if (el && el.getBoundingClientRect().height > 0) {{
+                        const header = document.querySelector('header');
+                        const headerOffset = (header ? header.getBoundingClientRect().height : 0) + 16;
+                        const targetY = Math.max(0, el.getBoundingClientRect().top + window.scrollY - headerOffset);
+                        window.scrollTo({{ top: targetY, behavior: 'smooth' }});
+                        return;
+                    }}
+                    if (attemptsLeft > 0) {{
+                        setTimeout(() => scrollToTarget(attemptsLeft - 1), 60);
+                    }}
+                }};
+                setTimeout(() => scrollToTarget(25), 350);
+            }})();
+            """
+        )
+        return
+    scroll_page_to_top()
+
+
+def go_to_affordability_methodology() -> None:
+    """Switch to Lifestyle Affordability and scroll to its bottom Methodology section."""
+    state.pending_scroll_target = "affordability-methodology"
+    tabs.set_value(affordability_tab)
+
 
 # --- Header & Navigation Tabs ---
 with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2 no-wrap"):
@@ -3614,7 +3657,7 @@ with ui.header().classes("bg-slate-900 text-white items-center px-4 py-2 no-wrap
     ui.label("U.S. Metro Housing Forecast & Affordability Dashboard").classes(
         "text-base lg:text-lg font-bold mr-4 shrink-0"
     )
-    with ui.tabs(on_change=lambda _: scroll_page_to_top()).classes("text-white flex-1 min-w-0") as tabs:
+    with ui.tabs(on_change=lambda _: handle_tab_change()).classes("text-white flex-1 min-w-0") as tabs:
         welcome_tab = ui.tab("Welcome")
         viz_tab = ui.tab("Home/Rental Forecasts")
         compare_tab = ui.tab("Compare Metros")
@@ -3674,15 +3717,15 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
                         with ui.column().classes("w-full gap-3 text-sm text-slate-600 leading-relaxed"):
                             ui.label(
                                 """Initially, my project was going to include around 17 metropolitan statistical areas (MSAs) that I was interested in learning more about for relocation and vacation purposes. Later on, however, I realized that
-                                it would be more prudent and interesting to consider at least on MSA from each state, as this ensures that no stone is left unturned. I generally selected each city by zipping around Google Maps, slowly but surely going through every state
+                                it would be more prudent and interesting to consider at least one MSA from each state, as this ensures that no stone is left unturned. I generally selected each city by zipping around Google Maps, slowly but surely going through every state
                                 and finding large population centers in locations I found to be interesting. Most of these areas were the largest MSA within their state, but not all of them are (such as Casper, WY and Atlantic City, NJ).
                                 I likely should have double-checked whether Zillow (my selected source for housing/rental price data) had an adequate number of observations for some of these MSAs, as the rental data was insufficient for some localities (more on this later).
                                 Unfortunately, I didn't realize this until later on in my project where it wasn't practical to add in new cities so I instead trained models on the single-family home and condo/co-op prices which all did have a sufficient number of observations (and skipping the rental parts)."""
                             )
                             ui.label(
-                                """As I was unsure of what would actually have an effect on housing/rental prices for various MSAs, I opted to cast as wide of a net possible when searching for data sources.
-                                The content of the data I selected spans from total crime (property and violent), builder sentiment, new housing permits authorized, personal consumption expenditures, employment and wages, regional price parities,
-                                electricity/natural gas sales and prices, traffic congestion, state and national GDP, airport traffic, national park recreation visits (for National Parks and Monuments within a 2 hour driving distance of the MSA),
+                                """As I was unsure of what would actually have an effect on housing/rental prices for various MSAs, I opted to cast as wide of a net as possible when searching for data sources.
+                                The content of the data I selected  topics including total crime (property and violent), builder sentiment, new housing permits authorized, personal consumption expenditures, employment and wages, regional price parities,
+                                electricity/natural gas sales and prices, traffic congestion, state and national GDP, airport traffic, national park recreation visits (for National Parks and Monuments within a 2-hour driving distance of the MSA),
                                 and university enrollment (for selected MSAs with a smaller population)."""
                             )
                             ui.label(
@@ -3706,7 +3749,7 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
                                 with ui.element("div").classes("w-full text-sm text-slate-600 leading-relaxed"):
                                     ui.label(
                                         "3. If a series had a frequency of quarterly or higher and was not originally "
-                                        'seasonally adjusted, then seasonal adjustment was attempted "by using the '
+                                        'seasonally adjusted, then seasonal adjustment was performed "by using the '
                                         "'statsmodels' library from Python with default parameter settings. The package "
                                         'uses the U.S. Bureau of the Census X-13ARIMA-SEATS Seasonal Adjustment Program"'
                                     ).classes("inline mr-1")
@@ -3717,15 +3760,15 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
                                         new_tab=True,
                                     ).classes("inline text-blue-700 hover:text-blue-900 underline")
                                     ui.label(").").classes("inline")
+                                    ui.label(" If seasonal adjustment failed for any reason, the series was left unadjusted.").classes("inline")
                             
                             ui.label(
                                 """Unfortunately, it took a significant amount of additional work to both collect and organize the total crime data. This is because there were numerous reporting shifts which occurred over the years, and the only reliable source
                                 tracking this data at a level I could work with ranged from 1960 to 2024. While I likely could have worked with just this data, as I had also used traffic congestion data which ends in 2024, I knew that the crimes were tracked
-                                by the FBI and still publicly available, so I ended falling for the classic sunk cost fallacy and spent multiple days going down the FBI crime data rabbit hole. I originally found their master file for 2025, which seemed very promising but
+                                by the FBI and still publicly available, so I ended up falling for the classic sunk cost fallacy and spent multiple days going down the FBI crime data rabbit hole. I originally found their master file for 2025, which seemed very promising but
                                 their included SQL script (which was needed to actually set up the data in a usable format) was broken and I tried prompt engineering fixes for it using Gemini Hydrogen 4.0 just for new errors to show up. Thankfully, though, Gemini Hydrogen 4.0
-                                did suggest to use the FBI's API to get the crime data needed. With literally no other way to find the data I needed for all of the MSAs I was interested in, I had to use python to loop through agency-level API requests for each individual crime for each specified date range.
-                                With 7,076 law enforecment agencies, 7 quarters worth of dates (2025 Q1 - 2026 Q3), and 14 different crimes a grand total of 693,448 API requests were made by running the API request code on two separate machines and leaving them both running overnight for ~72 hours in total.
-                                During the process, one of my API keys got shut down but thankfully the other was running (was using two since the other computer belonged to my parents). I'm not sure why the 1,000 API request per hour limit wasn't enforced during that time period, but I certainly won't complain about that.
+                                did suggest to use the FBI's API to get the crime data needed. With literally no other way to find the data I needed for all of the MSAs I was interested in, I had to use Python to loop through agency-level API requests for each individual crime for each specified date range.
+                                With 7,076 law enforcement agencies, 7 quarters worth of dates (2025 Q1 - 2026 Q3), and 14 different crimes a grand total of 693,448 API requests were made by running the API request code on two separate machines and leaving them both running overnight for days on end.
                                 For other datasets I wouldn't have put in this much effort to get the most recent, up-to-date information but I truly believed that crime rate would be one of the most interesting and useful predictors for housing and rental prices. This hypothesis primarily
                                 stemmed from my observation in Virginia where less safe neighborhoods and cities (such as Portsmouth, VA where I grew up) were much cheaper than their safer counterparts (I'm looking at you, Chesapeake, VA and Virginia Beach, VA).
                                 """
@@ -3740,23 +3783,164 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
 
                             ui.label(
                                 """Before being included for models, all variables were evaluated for stationarity using the Kwiatkowski–Phillips–Schmidt–Shin (KPSS) unit root test. Nonstationary series were first differenced, although Real GDP (GDPC1 from FRED) was transformed using a growth rate.
-                                Afterward, the caret library in R was used to programmatically remove all variable pairings with a corellation of 0.9 or higher. Additional unnecessary variables were filtered out using an Elastic Net model (with α = 0.7 using the 1 standard error fit) followed by a stepwise selection model using the olsrr ols_step_both_p function.
-                                This multi-stage approach to remove multicollinearity was performed the Elastic Net model sometimes kept too many variables, causing errors downstream and for some models to not be fitted.
-                                It should be noted that variables were considered for principal component analysis (after being transformed for stationarity if necessary), as PCA is in and of itself a variable selection method.
+                                Afterward, the caret library in R was used to programmatically remove all variable pairings with a correlation of 0.9 or higher. Additional unnecessary variables were filtered out using an Elastic Net model (with α = 0.7 using the 1 standard error fit) followed by a stepwise selection model using the olsrr ols_step_both_p function.
+                                This multi-stage approach to remove multicollinearity was performed because the Elastic Net model sometimes kept too many variables, causing errors downstream and for some models to not be fitted.
+                                It should be noted that variables were considered for principal component analysis (after being transformed for stationarity if necessary), as PCA was used as a dimensionality reduction method.
                                 """
                             )
 
                             ui.label(
-                                """I chose to include ARIMA and state space models (both level and trend) to serve as a baseline as they only rely on the dependent variable. Both vector autoregression (VAR) and dynamic factor models (DFM) were fitted using the most up-to-date data, whereas 
+                                """I chose to include autoregressive integrated moving average (ARIMA) and state space (both level and trend) models to serve as a baseline as they only rely on the dependent variable.
+                                Both vector autoregression (VAR) and dynamic factor models (DFM) were fitted using the full, most up-to-date data as they project forward into future periods.
+                                The regression with ARIMA errors and neural network autoregressive (NNETAR) models were fitted using data which was shifted back by at least 4 quarters (and more for data with observations ending earlier than 2026 Q3)
+                                because they generate forecasts based on existing observations. All models were trained on available observations up through 2025 Q3 and tested on the corresponding dependent variable values from 2025 Q4 through 2026 Q3.
+                                The five performance metrics used to evaluate each model are:
                                 """
                             )
 
+                            with ui.column().classes("w-full gap-1 pl-4"):
+                                ui.label("1. Root Mean Square Error (RMSE)")
+                                ui.label("2. Mean Absolute Error (MAE)")
+                                ui.label("3. Mean Squared Logarithmic Error (MSLE)")
+                                ui.label("4. Symmetric Mean Absolute Percentage Error (sMAPE)")
+                                ui.label("5. Mean Absolute Scaled Error (MASE)")
+
+                            ui.label(
+                                "The best model for a given home/rental price and city was determined using the following "
+                                "process: if a model has the best performance for at least 3 metrics, then it is considered "
+                                "the best by default. Otherwise, the model with the lowest sMAPE value "
+                                "is chosen as the best. This is because sMAPE is harsher toward under-forecasts, which "
+                                "would otherwise lead to lower income estimates when analyzing affordability (overestimating "
+                                "is preferred to underestimating)."
+                            )
+
+                            ui.label(
+                                """Individual DFM and NNETAR models were fitted using 2-7 principal components and (for DFM only) VAR lags of up to 6.
+                                Only the best DFM and NNETAR model from these combinations (based on the performance metric methodology outlined above) was considered for comparison against the other models. I originally attempted to fit NNETAR models without
+                                using principal components (and instead passing all applicable predictors into the model) but ran into errors because there were too many weights (and it was a best practice to switch to PCA because there were more potential predictors than
+                                dependent variable observations). For some dependent variable and MSA combinations, there were no current or shifted predictors that survived the multicollinearity removal process.
+                                Models reliant on these predictors were not fitted for those dependent variable and MSA combinations. However, all applicable models were fitted when possible."""
+                            )
+
+                            ui.label(
+                                """The variable selection and modeling process was performed/attempted for 62 metropolitan areas and 4 dependent variables (SF Home Price/Rental, MF Rental, and Condo/Co-Op).
+                                All forecasts, performance metrics, and important coefficients/variables were saved to a database for use in this dashboard. It was straightforward to save which variables were used in
+                                VAR and Regression with ARIMA errors, but there wasn't a definitive cutoff for determining the most important variables used in each of the principal components.
+                                As I saw in a University of Virginia article on principal component analysis that the variable with the largest absolute loading contributes the most to that principal component,
+                                I decided to consider the variables with the 3 largest contributions for each principal component used in the best DFM/NNETAR models as important predictors for those models."""
+                            )
+
+                            with ui.element("div").classes("w-full text-sm text-slate-600 leading-relaxed"):
+                                ui.label(
+                                    "For information on how pre-tax income was estimated based on each forecast, see the"
+                                ).classes("inline mr-1")
+                                ui.label(
+                                    "bottom of the Lifestyle Affordability page"
+                                ).classes(
+                                    "inline text-blue-700 hover:text-blue-900 underline cursor-pointer"
+                                ).on("click", go_to_affordability_methodology)
+                                ui.label(".").classes("inline")
+
             with ui.card().classes("w-full p-2"):
                 with report_group.add("Insights", value=True):
-                    with ui.column().classes("w-full px-4 pb-4 pt-1"):
+                    with ui.column().classes("w-full gap-3 text-sm text-slate-600 leading-relaxed"):
                         ui.separator().classes("mb-3")
-                        ui.label("Placeholder for dynamic city forecast summaries and methodology write-up.").classes(
-                            "text-sm text-slate-600 leading-relaxed"
+                        ui.label(
+                            """I will preface this section by mentioning that the insights below are far from what is available on this dashboard. Given how many cities were included, there is a lot of potential for
+                            regional insights. However, I unfortunately don't have the time to write about all of these cities in-depth, especially when there are insights to be gained from the estimated pre-tax income based on each dependent variable estimate
+                            and 557,845 4-city combinations that can be compared based on forecasted price and quality of life metrics. Given that insights will vary on a per-user basis
+                            (as people in different stages of their lives and careers and marital status will all have different uses for this tool and different cities that they are interested in moving to), I will limit my written insight portion to
+                            a meta-analysis of the best models/most useful predictors and my overall thoughts about the functionality/usefulness of this dashboard."""
+                        )
+
+                        ui.label(
+                            """As shown on the Model Analysis page, it can be seen that the dynamic factor model was most frequently the best model among all dependent variables. This is rather surprising to me as I had expected the Neural Network Autoregressive model to perform better,
+                            primarily because it is a 'fancier' model but this might be due to the fact that the DFM model benefits from using the absolute most recent data (as recent as 2026 Q3) for forecasting purposes whereas the NNETAR model was working with data as recent as 2025 Q3, meaning
+                            that it wasn't able to respond to immediate changes in the regional/national macroeconomic environment when generating a forecast. However, it can also be seen that NNETAR was the second-most frequent best model for all dependent variable types except for
+                            single-family home price, where it was a very close third place (VAR was the best 12 times for single-family home price whereas NNETAR was the best 11 times). This indicates that the lion's share of best models were based on principal components,
+                            which may indicate that either these are the best model types for forecasting home/rental prices in general or that my alternative variable selection methodology was flawed in some way (which wouldn't be a surprise to me, but I did try my best)."""
+                        )
+
+                        ui.label(
+                            """It's exciting that the univariate models (ARIMA, State Space) were in the minority of best fitted models. This suggests that there is indeed a real relationship between some of the predictors I included in my overall dataset and MSA-level home/rental prices.
+                            Of the predictors which seemed to appear the most, personal consumption expenditures was included by far the most times for all dependent variables in the best models (of the models based on principal components or predictors).
+                            This suggests that the direction/change in overall price of goods and services can help inform the direction in which home/rental prices will change, which is interesting since it would also be plausible for price levels to change at the same time (suggesting that the housing market might just move slower).
+                            PCE was followed by housing/rental predictors, especially the NAHB housing market index, national traffic of prospective buyers, and present sales of new single-family homes. The home vacancy, rental vacancy, and homeownership rates at the state-level from FRED also appeared
+                            quite a bit alongside the new privately owned housing units authorized. It's not surprising that housing/rental factors would be a good indicator of future housing prices, but it helps confirm that these metrics are indeed valuable for understanding the direction of the future housing market.
+                            Employment and wages made the third most frequent appearances across all dependent variables, which follows my original intuition that home and rental prices are related to the overall growth/decline of the local economy."""
+                        )
+
+                        ui.label(
+                            """What I did not expect at all, however, is for electricity sales and prices to be the fourth most frequent predictor to appear in the best models for single-family and condo/co-op home prices. I had included this predictor on a whim as I had found the dataset while looking for other data,
+                            but didn't expect anything of it. What's even more interesting is that it did not appear nearly as much in the best models for single-family and multi-family monthly rent. This suggests, to me at least, that some relationship (or confounding factor)
+                            exists between homeowners and electricity sales/prices that is reflected in the future home price. If I'm being totally honest here, I can't really think of a good explanation for this one since both homeowners and renters pay for electricity.
+                            This is something that might be worth investigating in the future (or who knows, it may be spurious)."""
+                        )
+
+                        ui.label(
+                            """One variable that I really expected to appear significantly in the models is total crime. I really expected to see a relationship between crime and home/rental prices given what I've seen locally, but it seems like people
+                            just don't care about crime rate at the MSA-level. I mainly wanted it to have an effect because of how much effort I put into collecting the crime data, but at least it was useful for the quality of life page on this dashboard. Crime didn't appear in any of the best models for single-family home price, 1 time each in both the single-family and multi-family rent models, and a whopping 7 times in the best condo/co-op models.
+                            Here are the two potential reasons I can think of for why total crime effectively has no predictive power for home/rental prices: crime matters at the neighborhood level (not the MSA level, which includes both safe suburbs and higher-crime urban cores) and people are primarily moving to the city where they can get a job and they don't think about the crime rate."""
+                        )
+
+                        ui.label(
+                            """Overall, I'm really happy with how this project turned out. I had a lot of fun working on this and learned a lot more about what U.S. cities have to offer.
+                            I originally only planned to show the forecasts from the best model on the Home/Rental Forecasts tab but realized that you can gain more information by seeing how close all of the models were to each other.
+                            When all the models, including the best model, are going in the same direction then I'm able to feel a bit more confident in the prediction. Additionally, I have found the Quality of Life Comparison section (on the Compare Metros page) to be really
+                            useful in comparing a snapshot of each city. While not everything is captured (such as geography, entertainment/attractions, or culture), it's still been very useful to compare most of the quantifiable metrics that affect your overall quality of life.
+                            The single biggest thing I've hated about living in Washington, D.C. is being stuck in traffic all the time. I can't even begin to count how many times I have lost my mind while driving to and from work... When comparing D.C. and Norfolk, VA (where I grew up), it's easy to see that my general day-to-day life has downgraded.
+                            The Norfolk area has much less traffic, cheaper items (for reference, I was able to get a microwaveable meal for $3.49 while visiting my parents and the same item costs $6.49 at the same store in D.C.), and cheaper homes.
+                            I was a bit surprised to see that the crime rate per 100,000 was very similar between the two metro areas, since I have felt pretty safe while in the D.C. area, but overall the spider plots reflect my feelings about quality of life as someone who has lived in both areas before."""
+                        )
+
+                        ui.label(
+                            r"""I also enjoy being able to compare the historical trends of the four chosen cities and a selection of additional quality of life metrics, including some which are not suitable for the spider chart as the metrics are most useful for understanding trends over time (total population, implicit regional price deflator, housing permits authorized).
+                            It's also the only section where all four of the selected home/rental price forecasts can be compared against other cities, while also being able to view the full historical trend. It's interesting to see that the D.C. area's 
+                            single family home prices have remained fairly flat for the past couple of years, and the model predictions suggest that it will remain flat into 2027 as well. Unfortunately, I still can't afford to buy a home up here as seen in the Lifestyle Affordability section.
+                            To maintain my current lifestyle where I spend $2,000 on fixed costs with 15% of my income going toward Roth Retirement and 25% spent on everything else, I would need an annual income of $145,561.62 per year to afford a Condo/Co-Op (assuming a $500/month HOA fee)
+                            or an eye-watering $193,032.80 for a single family home in 2027 Q3. No way is that happening, so I shall continue to live here as a renter (especially given that I plan to move out of the area within the next decade)."""
+                        )
+
+                        ui.label(
+                            """Based on a combination of what I've seen on the quality of life and lifestyle affordability, Cincinnati, OH the best overall balance for me in terms of affordability, safety, cost of living, traffic congestion, and employment opportunities.
+                            Unfortunately, the one thing that it doesn't have going for it is proximity to interesting bits of nature. I'm a very big fan of the western deserts, Rocky Mountains, and national parks galore. I very much value driving access
+                            to interesting outdoor activities, and the west coast offers exactly what I need (and one of the few metrics I do not have a quantifiable measure for). Unfortunately, cities like Denver, San Francisco, and Los Angeles don't perform well on a
+                            majority of the quality of life and affordability metrics (although I gotta shout out San Francisco for the very low total crime rate). Out of the cities on the western side of the United States, it seems like Salt Lake City is the best of the worst
+                            given its low unemployment rate and traffic congestion. While geographically not in as great of a spot since it is really only close to one national park, Tucson may be the best compromise available for quality of life and interesting outdoor activities.
+                            It's got great or decent metrics for nearly everything (including lifestyle affordability, with an estimated $121,618.02 annual income needed to afford a single family home in 2027 Q3 while maintaining my current lifestyle), I'd just have to find a job given its abysmally high unemployment rate of 5.02%."""
+                        )
+
+                        ui.label(
+                            """And I think that should be just about everything I was interested in writing about regarding my insights from this project. I intend to continue my city exploration using this dashboard, Google Maps, and just about any other resource I can 
+                            get my hands on. I've really enjoyed working on this project, and am rather surprised that I was able to pull off so much given how little free time I've had available since last November. Hopefully you've found this to be just as interesting and/or useful
+                            as I have. There are a lot of cities to explore, trends to uncover, and cost-benefit tradeoffs to be made."""
+                        )
+
+            with ui.card().classes("w-full p-2"):
+                with report_group.add("Next Steps (if I had more time)", value=True):
+                    with ui.column().classes("w-full gap-3 text-sm text-slate-600 leading-relaxed"):
+                        ui.separator().classes("mb-3")
+                        ui.label(
+                            """Just in case, below is a brief list of next steps I would try if I had more time to dedicate to this project. I might do some of them in the future just for fun!"""
+                        )
+
+                        ui.label(
+                            """1. Collect more data (more cities, more predictors) - There are so many more cities that I can add here, and a few that I wish I had added (such as Boise City, Bozeman, San Diego, and El Paso)"""
+                        )
+                        ui.label(
+                            """2. Improve quality of life metrics - While the current metrics are useful from a day-to-day perspective, they don't tell the full story (primarily geography, areas of interest, activities/institutions of interest)"""
+                        )
+                        ui.label(
+                            """3. Try different lag combinations - I didn't try including any additional variable lags outside of the lags used in VAR and the shifts necessary to align all of the row observations"""
+                        )
+                        ui.label(
+                            """4. Try more model types - I wish I had tried 1 or 2 more unique models, especially an ensemble model based on the models I have already fit"""
+                        )
+                        ui.label(
+                            """5. Use rolling window for train/test validation - I wish I had the time to implement this as it would help me feel more confident in the performance of my models, but it wasn't practical to implement given the sheer volume of models I needed to fit already"""
+                        )
+                        ui.label(
+                            """6. Add local income tax to applicable pre-tax income estimates - Currently my pre-tax estimates are based on federal income tax, state income tax, FICA payroll taxes, and local property tax"""
                         )
 
             with ui.card().classes("w-full p-2"):
@@ -3821,7 +4005,7 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
                         data_sources: list[tuple[str, str, list[str]]] = [
                             (
                                 "Zillow",
-                                "Condo / Co-Op Home Prices, Single-Family Home Prices, Single-Family Rent, Multi-Family Rent",
+                                "Condo/Co-Op Home Prices, Single-Family Home Prices, Single-Family Rent, Multi-Family Rent",
                                 [
                                     "https://www.zillow.com/research/data/",
                                 ],
@@ -3900,14 +4084,14 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
                             ),
                             (
                                 "National Association of Home Builders",
-                                "NAHB / Wells Fargo Housing Market Index",
+                                "NAHB/Wells Fargo Housing Market Index",
                                 [
                                     "https://www.nahb.org/news-and-economics/housing-economics/indices/housing-market-index",
                                 ],
                             ),
                             (
                                 "National Park Service",
-                                "National Park / Monument Recreational Visits (My data was obtained using the first link, which isn't working at the moment. The second link appears to contain the same data but it is formatted differently)",
+                                "National Park/Monument Recreational Visits (My data was obtained using the first link, which isn't working at the moment. The second link appears to contain the same data but it is formatted differently)",
                                 [
                                     r"https://irma.nps.gov/Stats/SSRSReports/Park%20Specific%20Reports/Visitation%20by%20Month?Park=CHIS",
                                     "https://irma.nps.gov/DataStore/Reference/Profile/2317666"
@@ -3999,6 +4183,7 @@ with ui.tab_panels(tabs, value=welcome_tab).classes("w-full min-w-[960px] p-4"):
 
 
 if __name__ in {"__main__", "__mp_main__"}:
+
     ui.run(
         title="Housing Forecast Dashboard",
         favicon=APP_ICON_PATH,
